@@ -1,0 +1,17 @@
+/target/
+/work/
+/dist/
+/test-photos/
+# Manufacturers' data sheets are copyrighted; only the points read from them are kept (sources/digitised).
+/sources/sheets/
+__pycache__/
+# Never commit photos or renders of them.
+*.jpg
+*.jpeg
+*.png
+*.tif
+*.tiff
+*.nef
+*.dng
+*.NEF
+*.JPG
