@@ -1,0 +1,15 @@
+//! Silverfox engine: light -> film -> development -> print -> screen. No film names, no UI.
+//! Section numbers in comments refer to docs/FILM_SIM_SPEC.md.
+
+pub mod bake;
+pub mod blur;
+pub mod export;
+pub mod photo;
+pub mod profile;
+pub mod render;
+pub mod spectra;
+pub mod upsample;
+
+pub use photo::Photo;
+pub use profile::{Library, Profile};
+pub use render::{Filter, Params, PrintLight, Renderer, View};

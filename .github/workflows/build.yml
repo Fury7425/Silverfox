@@ -1,0 +1,38 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile
+        run: cargo build --release --all-targets --keep-going --message-format short
+      - name: Keep Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
+      - name: Pack the program
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/silverfox-cli.exe, README.md, LICENSES.md dist
+          Copy-Item profiles dist -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silverfox-cli
+          path: dist
+      # After packing, so a failing check still leaves a program to look at.
+      - name: Test
+        run: cargo test --release --no-fail-fast -- --nocapture

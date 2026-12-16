@@ -1,0 +1,15 @@
+Changes made to the spektrafilm profiles for Silverfox
+======================================================
+
+Derived from spektrafilm by Andrea Volpato
+https://github.com/andreavolpato/spektrafilm
+Licensed CC BY-SA 4.0 (SPEKTRAFILM_LICENSE.txt). Modified for Silverfox, 2026-12-16.
+
+This covers every profile whose "sources" entry names spektrafilm.
+
+- Converted to Silverfox's JSON format by filmprof/from_spektrafilm.py. Layers are listed blue, green, red.
+- Reversal films: curves stored as development (maximum dye minus dye) instead of dye.
+- Missing ends of the dye spectra filled: Vision3 250D's shape for negative films, the last value elsewhere.
+- Portra 800's two push profiles merged into it as extra developments.
+- Added as starting estimates: layer interaction, light scatter, halation, grain, film base.
+- vision3_500t_no_remjet: a new variant of Vision3 500T with estimated halation and contrast.
