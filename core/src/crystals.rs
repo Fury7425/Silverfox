@@ -113,7 +113,7 @@ impl<'a> Emulsion<'a> {
             for i in 0..m.n {
                 let r = off(&e, i, &SHARES, 200 + 10 * turn);
                 let at = |k: usize| r[k.min(8)];
-                let r: Vec<f64> = (0..9).map(|k| 0.2 * at(k.saturating_sub(1)) + 0.6 * at(k) + 0.2 * at(k + 1)).collect();
+                let r: Vec<f64> = (0..9).map(|k: usize| 0.2 * at(k.saturating_sub(1)) + 0.6 * at(k) + 0.2 * at(k + 1)).collect();
                 let mut top = 0.0f64;
                 for j in 0..GRID {
                     top = top.max(m.p[i].at(e.exposure(j) as f32) as f64 / m.amax[i]);
