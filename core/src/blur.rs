@@ -14,15 +14,15 @@ pub fn gaussian(a: &mut Vec<f32>, w: usize, h: usize, sigma: f64) {
 }
 
 /// Position `i` reflected into 0..n: d c b a | a b c d | d c b a.
-fn mirror(i: isize, n: usize) -> usize {
+pub(crate) fn mirror(i: isize, n: usize) -> usize {
     let p = 2 * n as isize;
     let k = i.rem_euclid(p);
     (if k < n as isize { k } else { p - 1 - k }) as usize
 }
 
-fn transpose(a: &[f32], w: usize, h: usize) -> Vec<f32> {
+pub(crate) fn transpose<T: Copy + Default + Send + Sync>(a: &[T], w: usize, h: usize) -> Vec<T> {
     const B: usize = 16;
-    let mut out = vec![0.0; a.len()];
+    let mut out = vec![T::default(); a.len()];
     out.par_chunks_mut(h * B).enumerate().for_each(|(b, dst)| {
         let x0 = b * B;
         let cols = dst.len() / h;

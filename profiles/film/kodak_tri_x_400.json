@@ -16,17 +16,16 @@
    "name": "silver image",
    "log_sensitivity": [0.0, 0.0, -0.004, -0.01, -0.016, -0.021, -0.026, -0.031, -0.039, -0.049, -0.062, -0.076, -0.09, -0.104, -0.118, -0.137, -0.163, -0.197, -0.238, -0.282, -0.325, -0.366, -0.4, -0.426, -0.442, -0.442, -0.43, -0.409, -0.383, -0.358, -0.334, -0.312, -0.292, -0.273, -0.256, -0.242, -0.23, -0.22, -0.215, -0.215, -0.221, -0.235, -0.252, -0.268, -0.274, -0.269, -0.254, -0.242, -0.242, -0.266, -0.322, -0.435, -0.627, -0.927, -1.32, -1.718, -2.262, -2.517, -2.82, -3.123, -3.426, -3.729, -4.033, -4.336, -4.639, -4.942, -5.245, -5.548, -5.851, -6.155, -6.458, -6.761, -7.064, -7.367, -7.67, -7.973, -8.277, -8.58, -8.883, -9.0, -9.0],
    "dye": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-   "scatter": {
-    "amount": 1.0,
-    "sigma_um": 3.9
-   },
-   "halation": 0.02
+   "mtf": [0.9766, 0.9766, 0.9763, 0.9758, 0.9755, 0.9753, 0.9737, 0.9687, 0.9595, 0.9439, 0.9252, 0.9034, 0.8778, 0.8303, 0.7737, 0.7114, 0.6471, 0.5666, 0.4883, 0.4134, 0.3456, 0.2849, 0.2353, 0.2144, 0.2144],
+   "halation": 0.03004,
+   "back_density": 0.2641
   }
  ],
  "dmin": [0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141, 0.3141],
  "base": {
   "thickness_um": 125,
-  "index": 1.48
+  "index": 1.48,
+  "backing": "air"
  },
  "developments": [
   {
@@ -36,24 +35,106 @@
     {
      "sublayers": [
       {
-       "amount": 0.3512,
-       "center": -2.4125,
-       "width": 0.4091,
-       "grains_per_um2": 0.23
+       "amount": 0.0257,
+       "center": -3.0621,
+       "width": 0.3136,
+       "grains_per_um2": 0.0077,
+       "diameter_um": 2.817
       },
       {
-       "amount": 0.4346,
-       "center": -1.4918,
-       "width": 0.566,
-       "grains_per_um2": 0.461
+       "amount": 0.1587,
+       "center": -2.6103,
+       "width": 0.3136,
+       "grains_per_um2": 0.1301,
+       "diameter_um": 1.702
       },
       {
-       "amount": 1.3855,
-       "center": -0.2706,
-       "width": 1.0464,
-       "grains_per_um2": 0.922
+       "amount": 0.0986,
+       "center": -2.3722,
+       "width": 0.3136,
+       "grains_per_um2": 0.1338,
+       "diameter_um": 1.323
+      },
+      {
+       "amount": 0.1965,
+       "center": -2.1324,
+       "width": 0.3136,
+       "grains_per_um2": 0.4415,
+       "diameter_um": 1.028
+      },
+      {
+       "amount": 0.035,
+       "center": -1.8954,
+       "width": 0.3136,
+       "grains_per_um2": 0.1301,
+       "diameter_um": 0.799
+      },
+      {
+       "amount": 0.2222,
+       "center": -1.6586,
+       "width": 0.3136,
+       "grains_per_um2": 1.3672,
+       "diameter_um": 0.621
+      },
+      {
+       "amount": 0.0692,
+       "center": -1.4185,
+       "width": 0.3136,
+       "grains_per_um2": 0.7048,
+       "diameter_um": 0.483
+      },
+      {
+       "amount": 0.233,
+       "center": -1.1758,
+       "width": 0.3136,
+       "grains_per_um2": 3.9288,
+       "diameter_um": 0.375
+      },
+      {
+       "amount": 0.1149,
+       "center": -0.9348,
+       "width": 0.3136,
+       "grains_per_um2": 3.2063,
+       "diameter_um": 0.292
+      },
+      {
+       "amount": 0.1196,
+       "center": -0.6945,
+       "width": 0.3136,
+       "grains_per_um2": 5.5241,
+       "diameter_um": 0.227
+      },
+      {
+       "amount": 0.2283,
+       "center": -0.4536,
+       "width": 0.3136,
+       "grains_per_um2": 13.5584,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2427,
+       "center": 0.0215,
+       "width": 0.3136,
+       "grains_per_um2": 14.4122,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.089,
+       "center": 0.2616,
+       "width": 0.3136,
+       "grains_per_um2": 5.2819,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2224,
+       "center": 0.7239,
+       "width": 0.3136,
+       "grains_per_um2": 13.2054,
+       "diameter_um": 0.2
       }
-     ]
+     ],
+     "fog": 0.02,
+     "exhaustion": 0.0
     }
    ]
   },
@@ -65,37 +146,123 @@
     {
      "sublayers": [
       {
-       "amount": 0.612,
-       "center": -2.4185,
-       "width": 0.4191,
-       "grains_per_um2": 0.277
+       "amount": 0.0488,
+       "center": -3.0612,
+       "width": 0.3136,
+       "grains_per_um2": 0.0143,
+       "diameter_um": 2.817
       },
       {
-       "amount": 0.5353,
-       "center": -1.483,
-       "width": 0.5005,
-       "grains_per_um2": 0.554
+       "amount": 0.2884,
+       "center": -2.5984,
+       "width": 0.3136,
+       "grains_per_um2": 0.2314,
+       "diameter_um": 1.702
       },
       {
-       "amount": 1.5939,
-       "center": -0.2672,
-       "width": 1.0749,
-       "grains_per_um2": 1.108
+       "amount": 0.1332,
+       "center": -2.3485,
+       "width": 0.3136,
+       "grains_per_um2": 0.1768,
+       "diameter_um": 1.323
+      },
+      {
+       "amount": 0.3001,
+       "center": -2.0989,
+       "width": 0.3136,
+       "grains_per_um2": 0.6596,
+       "diameter_um": 1.028
+      },
+      {
+       "amount": 0.0406,
+       "center": -1.8557,
+       "width": 0.3136,
+       "grains_per_um2": 0.1476,
+       "diameter_um": 0.799
+      },
+      {
+       "amount": 0.3022,
+       "center": -1.6116,
+       "width": 0.3136,
+       "grains_per_um2": 1.8193,
+       "diameter_um": 0.621
+      },
+      {
+       "amount": 0.122,
+       "center": -1.3631,
+       "width": 0.3136,
+       "grains_per_um2": 1.2159,
+       "diameter_um": 0.483
+      },
+      {
+       "amount": 0.2851,
+       "center": -1.1145,
+       "width": 0.3136,
+       "grains_per_um2": 4.7026,
+       "diameter_um": 0.375
+      },
+      {
+       "amount": 0.0781,
+       "center": -0.8698,
+       "width": 0.3136,
+       "grains_per_um2": 2.1314,
+       "diameter_um": 0.292
+      },
+      {
+       "amount": 0.2374,
+       "center": -0.6283,
+       "width": 0.3136,
+       "grains_per_um2": 10.7285,
+       "diameter_um": 0.227
+      },
+      {
+       "amount": 0.0654,
+       "center": -0.3876,
+       "width": 0.3136,
+       "grains_per_um2": 3.8023,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2345,
+       "center": -0.1472,
+       "width": 0.3136,
+       "grains_per_um2": 13.6228,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.0475,
+       "center": 0.0915,
+       "width": 0.3136,
+       "grains_per_um2": 2.7616,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2217,
+       "center": 0.3298,
+       "width": 0.3136,
+       "grains_per_um2": 12.8789,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.1846,
+       "center": 0.7969,
+       "width": 0.3136,
+       "grains_per_um2": 10.7267,
+       "diameter_um": 0.2
       }
-     ]
+     ],
+     "fog": 0.02,
+     "exhaustion": 0.482
     }
    ]
   }
  ],
+ "mtf_cycles": [2.5, 3.2, 4, 5, 6, 7.5, 9, 11, 13, 15.5, 18, 21, 24, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80],
  "coupling": {
   "matrix": [
-   [0.2419]
+   [0.1013]
   ],
-  "sigma_um": 41.0
- },
- "grain": {
-  "uniformity": 0.9,
-  "cloud_um": 1.5
+  "sigma_um": 49.0
  },
  "quality": "sheet",
  "sources": {
@@ -103,6 +270,96 @@
   "sensitivity": "mean of the D=0.3 and D=1.0 curves",
   "grain": "published diffuse rms granularity 17",
   "scatter, interaction": "fitted to the published MTF curve",
-  "halation": "starting estimate"
- }
+  "halation": "calculated from the crystals' light absorption and a base tint of 0.26, read from the film's minimum density",
+  "crystals": "inferred: thick crystals, sizes from the published curve at 6 photons per crystal, counts from the grain"
+ },
+ "grain": {
+  "cloud_um": 1.5
+ },
+ "baths": [
+  {
+   "name": "T-MAX",
+   "minutes": 6,
+   "celsius": 20.0,
+   "energy": 46,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law fitted to this film's curves at several times"
+  },
+  {
+   "name": "D-76",
+   "minutes": 6.75,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.9,
+   "lag": 0,
+   "fog": 0.057,
+   "source": "time from the sheet; law fitted to this film's curves at several times"
+  },
+  {
+   "name": "D-76 1+1",
+   "minutes": 9.75,
+   "celsius": 20.0,
+   "energy": 42,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law as this film in another developer"
+  },
+  {
+   "name": "XTOL",
+   "minutes": 7,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law as this film in another developer"
+  },
+  {
+   "name": "XTOL 1+1",
+   "minutes": 9,
+   "celsius": 20.0,
+   "energy": 50,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law as this film in another developer"
+  },
+  {
+   "name": "HC-110 B",
+   "minutes": 3.75,
+   "celsius": 20.0,
+   "energy": 70,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law as this film in another developer"
+  },
+  {
+   "name": "T-MAX RS",
+   "minutes": 4.5,
+   "celsius": 20.0,
+   "energy": 37,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.5,
+   "lag": 0,
+   "fog": 0.034,
+   "source": "time from the sheet; law as this film in another developer"
+  }
+ ]
 }

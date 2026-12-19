@@ -103,7 +103,7 @@
  "sources": {
   "license": "Derived from spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm, licensed CC BY-SA 4.0. Modified for Silverfox: converted format, extended dyes, added grain, scatter, halation and interaction values.",
   "curves": "manufacturer's sheet, via spektrafilm",
-  "dyes": "spektrafilm",
-  "interaction, scatter, halation, grain": "starting estimates, not measured"
+  "sensitivity": "manufacturer's sheet, via spektrafilm",
+  "dyes": "spektrafilm, which fits the sheet's neutral"
  }
 }

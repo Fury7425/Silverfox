@@ -1,0 +1,205 @@
+{
+ "source": "US 5,985,529 (Eastman Kodak), figure 4, points read from the printed figure (about 0.5 a*b*). Which point belongs to which patch is not printed; assigned to the nearest chart colour.",
+ "film": "Kodak Vision 500T 5279, normal exposure, conventional colour print film, ECP-2B",
+ "chart": "published Macbeth ColorChecker values, D50",
+ "patches": {
+  "dark skin": {
+   "chart_lab_d50": [
+    37.99,
+    13.56,
+    14.06
+   ],
+   "film_ab": [
+    13.2,
+    15.7
+   ]
+  },
+  "light skin": {
+   "chart_lab_d50": [
+    65.71,
+    18.13,
+    17.81
+   ],
+   "film_ab": [
+    17.8,
+    23.1
+   ]
+  },
+  "blue sky": {
+   "chart_lab_d50": [
+    49.93,
+    -4.88,
+    -21.93
+   ],
+   "film_ab": [
+    -0.9,
+    -29.6
+   ]
+  },
+  "foliage": {
+   "chart_lab_d50": [
+    43.14,
+    -13.1,
+    21.91
+   ],
+   "film_ab": [
+    -10.1,
+    18.1
+   ]
+  },
+  "blue flower": {
+   "chart_lab_d50": [
+    55.11,
+    8.84,
+    -25.4
+   ],
+   "film_ab": [
+    17.9,
+    -22.0
+   ]
+  },
+  "bluish green": {
+   "chart_lab_d50": [
+    70.72,
+    -33.4,
+    -0.2
+   ],
+   "film_ab": [
+    -21.7,
+    -6.1
+   ]
+  },
+  "orange": {
+   "chart_lab_d50": [
+    62.66,
+    36.07,
+    57.1
+   ],
+   "film_ab": [
+    29.9,
+    60.1
+   ]
+  },
+  "purplish blue": {
+   "chart_lab_d50": [
+    40.02,
+    10.41,
+    -45.96
+   ],
+   "film_ab": [
+    24.2,
+    -46.9
+   ]
+  },
+  "moderate red": {
+   "chart_lab_d50": [
+    51.12,
+    48.24,
+    16.25
+   ],
+   "film_ab": [
+    42.6,
+    25.9
+   ]
+  },
+  "purple": {
+   "chart_lab_d50": [
+    30.33,
+    22.98,
+    -21.59
+   ],
+   "film_ab": [
+    20.1,
+    -16.4
+   ]
+  },
+  "yellow green": {
+   "chart_lab_d50": [
+    72.53,
+    -23.71,
+    57.26
+   ],
+   "film_ab": [
+    -10.3,
+    66.1
+   ]
+  },
+  "orange yellow": {
+   "chart_lab_d50": [
+    71.94,
+    19.36,
+    67.86
+   ],
+   "film_ab": [
+    13.4,
+    74.8
+   ]
+  },
+  "blue": {
+   "chart_lab_d50": [
+    28.78,
+    14.18,
+    -50.3
+   ],
+   "film_ab": [
+    33.8,
+    -51.5
+   ]
+  },
+  "green": {
+   "chart_lab_d50": [
+    55.26,
+    -38.34,
+    31.37
+   ],
+   "film_ab": [
+    -37.1,
+    31.6
+   ]
+  },
+  "red": {
+   "chart_lab_d50": [
+    42.1,
+    53.38,
+    28.19
+   ],
+   "film_ab": [
+    48.0,
+    44.2
+   ]
+  },
+  "yellow": {
+   "chart_lab_d50": [
+    81.73,
+    4.04,
+    79.82
+   ],
+   "film_ab": [
+    7.6,
+    80.4
+   ]
+  },
+  "magenta": {
+   "chart_lab_d50": [
+    51.94,
+    49.99,
+    -14.57
+   ],
+   "film_ab": [
+    49.9,
+    -6.6
+   ]
+  },
+  "cyan": {
+   "chart_lab_d50": [
+    51.04,
+    -28.63,
+    -28.64
+   ],
+   "film_ab": [
+    -6.7,
+    -36.5
+   ]
+  }
+ }
+}

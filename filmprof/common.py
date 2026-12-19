@@ -1,14 +1,11 @@
-"""Shared by the profile builders: wavelength grid, CDF curves, grain calibration, JSON output."""
-import json, pathlib
+"""Shared by the profile builders: wavelength grid, CDF curves, JSON output."""
+import json, pathlib, time
 import numpy as np
 from scipy.optimize import least_squares
 from scipy.stats import norm
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WL = np.arange(380, 781, 5)
-APERTURE = np.pi * 24**2          # 48 um round aperture used for rms granularity, um^2
-UNIFORMITY = 0.9                  # [start]
-PARTICLES = (1.0, 2.0, 4.0)       # [start] relative grain counts, fast/coarse to slow/fine
 
 def curve(h, subs):
     return sum(a*norm.cdf((np.asarray(h, float)[..., None]-c)/w)[..., 0] for a, c, w in subs)
@@ -34,22 +31,7 @@ def fit_cdfs(h, p, n, headroom=0.0):
     subs = [(float(a[i]), float(c[i]), float(w[i])) for i in o]
     return subs, float(np.sqrt(np.mean((curve(h, subs)-p)**2)))
 
-def grains(subs, sigma_d, at):
-    """Particles per um^2 for each sublayer so that rms granularity is sigma_d where the curve equals `at`."""
-    hh = np.linspace(-6, 5, 4000); p = curve(hh, subs); h = np.interp(min(at, p[-1]*0.95), p, hh)
-    r = PARTICLES[:len(subs)]; v = 0.0
-    for (a, c, w), k in zip(subs, r):
-        f = norm.cdf((h-c)/w); v += a*a*f*(1-UNIFORMITY*f)/(k*APERTURE)
-    s = v/sigma_d**2
-    return [s*k for k in r]
-
-def sublayers(subs, rho=None):
-    out = []
-    for i, (a, c, w) in enumerate(subs):
-        d = {"amount": round(a, 4), "center": round(c, 4), "width": round(w, 4)}
-        if rho: d["grains_per_um2"] = round(rho[i], 3)
-        out.append(d)
-    return {"sublayers": out}
+def sublayers(subs): return {"sublayers": [{"amount": round(a, 4), "center": round(c, 4), "width": round(w, 4)} for a, c, w in subs]}
 
 def arr(x, n=4): return [round(float(v), n)+0.0 for v in x]
 
@@ -58,5 +40,9 @@ def save(kind, prof):
     txt = json.dumps(prof, ensure_ascii=False, indent=1)
     import re
     txt = re.sub(r"\[\s+([-\d.,\s e]+?)\s+\]", lambda m: "["+re.sub(r"\s+", "", m.group(1)).replace(",", ", ")+"]", txt)
-    f.write_text(txt+"\n", encoding="utf-8", newline="\n")
+    for wait in (.2, 1, 5, None):           # Windows virus scanning or indexing can hold a fresh file for a moment
+        try: f.write_text(txt+"\n", encoding="utf-8", newline="\n"); break
+        except OSError:
+            if wait is None: raise
+            time.sleep(wait)
     return f

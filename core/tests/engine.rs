@@ -2,10 +2,12 @@
 
 use serde_json::Value;
 use silverfox_core::{
-    Filter, Library, Params, Photo, PrintLight, Profile, Renderer,
+    Agitation, Crystals, Filter, Lab, Library, Params, Photo, PrintLight, Profile, Renderer,
     bake::{self, Finish, Look, Material, Printer, STOP, Screen, Space, encode, finish_direct},
     blur::gaussian,
-    export, render::print_for,
+    crystals::Emulsion,
+    export, halo,
+    render::{print_for, render_crystals},
     spectra::*,
     upsample,
 };
@@ -49,7 +51,7 @@ fn quiet(film: &str) -> Params {
 #[test]
 fn neutral_patch_is_unchanged() {
     for f in &lib().films {
-        let m = Material::new(f, 0, 0.0, 1.0).unwrap();
+        let m = Material::new(f, 0, 1.0).unwrap();
         for ev in -4..=4 {
             let h = [m.h0 + STOP * ev as f64; 3];
             let a = m.develop(h);
@@ -111,9 +113,9 @@ fn tables_match_direct_maths() {
     let look = Look { glare: 0.005, black: 0.0, space: Space::Srgb };
     for id in ["kodak_portra_400", "kodak_vision3_500t", "fujifilm_velvia_100", "kodak_tri_x_400"] {
         let film = l.find(id).unwrap();
-        let m = Material::new(film, 0, 0.0, 1.0).unwrap();
+        let m = Material::new(film, 0, 1.0).unwrap();
         let mid = m.develop([m.h0; 3]);
-        let printer = || print_for(&l, film, &Params::default()).unwrap().map(|q| Printer::new(&m, Material::new(q, 0, 0.0, 0.0).unwrap(), 0.0, 0.0, look.glare));
+        let printer = || print_for(&l, film, &Params::default()).unwrap().map(|q| Printer::new(&m, Material::new(q, 0, 0.0).unwrap(), 0.0, 0.0, look.glare));
         let direct = printer().map(|pr| {
             let s = pr.balance(&m, mid, mid);
             (pr, s)
@@ -145,11 +147,10 @@ fn grain_matches_the_profile() {
     let l = lib();
     for (id, target) in [("kodak_tri_x_400", 0.017), ("kodak_tmax_100", 0.008)] {
         let f = l.find(id).unwrap();
-        let m = Material::new(f, 0, 0.0, 1.0).unwrap();
+        let m = Material::new(f, 0, 1.0).unwrap();
         // Exposure that gives a net density of 1.0, where the sheet quotes granularity.
         let h = (0..8000).map(|i| m.h0 - 4.0 + i as f64 * 1e-3).find(|h| m.p[0].at(*h as f32) >= 1.0).unwrap();
-        let red = (h - m.m[0][0]) as f32;
-        let per_area = m.grain[0].at(red) as f64;
+        let per_area = m.grain[0].at(h as f32) as f64;
         let aperture = std::f64::consts::PI * 24.0 * 24.0;
         let sigma = (per_area / aperture).sqrt();
         assert!((sigma / target - 1.0).abs() < 0.05, "{id}: rms {sigma:.4}, sheet {target}");
@@ -172,13 +173,13 @@ fn grey_prints_neutral() {
     let l = lib();
     for f in &l.films {
         let p = quiet(&f.id);
-        if print_for(&l, f, &p).unwrap().is_none() {
-            continue;
-        }
+        let Some(print) = print_for(&l, f, &p).unwrap() else { continue };
+        // L* 50, except on print film, which cinema labs print darker.
+        let want = print.grey_card.map_or(50.0, |y| 116.0 * y.cbrt() - 16.0);
         for ev in [0.0, 1.0] {
             let c = Renderer::new().render(&l, flat(0.184, 8).view(), &Params { ev, ..p.clone() }, Space::Srgb).unwrap().rgb[0];
             let v = screen_lab(c);
-            assert!((v[0] - 50.0).abs() < 0.5, "{} at {ev} EV: L* {:.2}", f.id, v[0]);
+            assert!((v[0] - want).abs() < 0.5, "{} at {ev} EV: L* {:.2}, expected {want:.1}", f.id, v[0]);
             assert!(ev > 0.0 || v[1].hypot(v[2]) < 0.5, "{}: chroma {:.2}", f.id, v[1].hypot(v[2]));
         }
     }
@@ -204,7 +205,7 @@ fn interaction_separates_colours() {
 #[test]
 fn exposure_goes_the_right_way() {
     for f in &lib().films {
-        let m = Material::new(f, 0, 0.0, 1.0).unwrap();
+        let m = Material::new(f, 0, 1.0).unwrap();
         let (lo, hi) = (m.develop([m.h0 - 0.5; 3]), m.develop([m.h0 + 0.5; 3]));
         let slide = f.polarity == silverfox_core::profile::Polarity::Reversal;
         assert!((0..m.n).all(|i| (hi[i] < lo[i]) == slide), "{}", f.id);
@@ -275,7 +276,7 @@ fn every_profile_renders() {
     }
     for filter in Filter::ALL {
         ok(&Params { film: "kodak_tri_x_400".into(), filter, ..Params::default() });
-        ok(&Params { film: "kodak_portra_400".into(), filter, print_light: PrintLight::Camera, push: 2.0, black: 1.0, ..Params::default() });
+        ok(&Params { film: "kodak_portra_400".into(), filter, print_light: PrintLight::Camera, lab: Lab { minutes: Some(5.0), ..Lab::default() }, black: 1.0, ..Params::default() });
     }
 }
 
@@ -289,7 +290,7 @@ fn matches_the_python_reference() {
     for c in v["cases"].as_array().unwrap() {
         let id = c["film"].as_str().unwrap();
         let ev = c["ev"].as_f64().unwrap();
-        let m = Material::new(l.find(id).unwrap(), 0, 0.0, 1.0).unwrap();
+        let m = Material::new(l.find(id).unwrap(), 0, 1.0).unwrap();
         let table = m.exposure_table(Filter::None);
         let p = Params { ev, halation: 0.0, print: c["print"].as_str().map(Into::into), ..quiet(id) };
         for (i, x) in rgb.iter().enumerate() {
@@ -307,12 +308,143 @@ fn matches_the_python_reference() {
             assert!(d < 0.8, "{id} colour {i}: {s:?} against {want:?}, difference {d:.2}");
         }
     }
+    // Film developed for longer, hotter, with other developers.
+    for k in v["lab"].as_array().unwrap() {
+        let id = k["film"].as_str().unwrap();
+        let agitation = match k["agitation"].as_str().unwrap() {
+            "gentle" => Agitation::Gentle,
+            "continuous" => Agitation::Continuous,
+            _ => Agitation::Normal,
+        };
+        let lab = Lab { bath: k["bath"].as_u64().unwrap() as usize, minutes: k["minutes"].as_f64(), celsius: k["celsius"].as_f64(), agitation };
+        let m = Material::developed(l.find(id).unwrap(), &lab, 1.0).unwrap();
+        for (h, want) in nums(&k["h"]).iter().zip(k["dye"].as_array().unwrap()) {
+            for (i, w) in nums(want).iter().enumerate() {
+                let d = m.dye_amount(i, m.p[i].at((m.h0 + h) as f32)) as f64;
+                assert!((d - w).abs() < 0.005, "{id} {lab:?} layer {i} at {h}: dye {d:.4} against {w:.4}");
+            }
+        }
+    }
+    // The halo around one point of light, from its centre outwards.
     for k in v["halation"].as_array().unwrap() {
-        let b = nums(&k["base"]);
-        let mine = bake::halation_kernel(b[0], b[1]);
-        for (m, want) in mine.iter().zip(k["gaussians"].as_array().unwrap()) {
-            let w = nums(want);
-            assert!((m.0 - w[0]).abs() < 0.02 && (m.1 - w[1]).abs() < 1e-6, "{mine:?}");
+        let base = serde_json::from_value(k["base"].clone()).unwrap();
+        let (n, want) = (k["n"].as_u64().unwrap() as usize, nums(&k["row"]));
+        let mut dot = vec![0f32; n * n];
+        dot[n / 2 * n + n / 2] = 1.0;
+        let (cycles, mtf) = (nums(&k["cycles"]), nums(&k["mtf"]));
+        let optics = halo::Optics { base: &base, density: k["density"].as_f64().unwrap(), halation: k["halation"].as_f64(), cycles: &cycles, mtf: &mtf, cloud_um: k["cloud"].as_f64().unwrap() };
+        let mine = halo::spread(&dot, n, n, k["px"].as_f64().unwrap(), &optics);
+        let top = want.iter().cloned().fold(0.0, f64::max);
+        for (x, w) in want.iter().enumerate() {
+            let m = mine[n / 2 * n + n / 2 + x] as f64;
+            assert!((m - w).abs() < 0.01 * top, "{}: {x} pixels out {m:e}, Python {w:e}", k["base"]);
+        }
+    }
+}
+
+/// Developed crystal by crystal, every layer must reach its published density, and its published grain on average over the curve.
+#[test]
+fn crystals_match_the_sheets() {
+    let l = lib();
+    for id in ["kodak_portra_400", "kodak_vision3_500t", "fujifilm_velvia_100", "kodak_tri_x_400"] {
+        let film = l.find(id).unwrap();
+        let m = Material::new(film, 0, 1.0).unwrap();
+        let e = Emulsion::new(&m, film, 1.0);
+        for i in 0..m.n {
+            let r: Vec<_> = [0.1, 0.3, 0.6, 0.9].iter().enumerate().map(|(k, s)| e.measure(i, *s, 7 + k as u64)).collect();
+            for r in &r {
+                println!(
+                    "{id:20} layer {i} ({:.2} x the profile's count): density {:.3} / {:.3}, rms x1000 {:.1} / {:.1}",
+                    e.more[i], r.density, r.density_wanted, r.rms * 1e3, r.rms_wanted * 1e3
+                );
+                assert!((r.density - r.density_wanted).abs() < 0.04, "{id} layer {i}: {r:?}");
+            }
+            let off = r.iter().map(|r| (r.rms / r.rms_wanted).ln()).sum::<f64>() / r.len() as f64;
+            // 256 spots are read, which leaves about 5 % chance error on each single figure.
+            assert!(off.abs() < 0.1, "{id} layer {i}: grain off by a factor {:.2}", off.exp());
+            // In the deepest shadows a few large crystals stay finer than the formula says: up to 25 % with dye, more with opaque silver.
+            assert!(r[1..].iter().all(|r| (r.rms / r.rms_wanted).ln().abs() < 0.25), "{id} layer {i}: {r:?}");
+        }
+    }
+}
+
+/// Crystals followed one by one must develop in the share the film's curve says.
+#[test]
+fn microscope_counts_agree_with_the_curve() {
+    let l = lib();
+    let p = Params { film: "kodak_portra_400".into(), interaction: 0.0, halation: 0.0, ..Params::default() };
+    // Shares worked out from the profile in Python.
+    for (grey, want) in [(0.02f32, 0.029), (0.184, 0.116), (1.5, 0.335)] {
+        let s = silverfox_core::microscope::look(&l, &Photo::new(600, 400, vec![[grey; 3]; 600 * 400]), &p, (0.5, 0.5)).unwrap();
+        assert!(s.frame.w > 1000 && s.frame.rgb.iter().flatten().all(|v| (0.0..=1.0).contains(v)));
+        let share = s.developed as f64 / s.crystals as f64;
+        println!("grey {grey}: {} crystals, {:.1} % developed", s.crystals, share * 100.0);
+        assert!(s.crystals > 3000);
+        assert!((share / want - 1.0).abs() < 0.3, "grey {grey}: {share:.3} developed, expected {want}");
+    }
+}
+
+/// The slow and the fast engine must agree on colour and brightness, and neighbouring parts of a crystal render must join exactly.
+#[test]
+fn crystals_agree_with_the_fast_engine() {
+    let l = lib();
+    let colour = [0.28f32, 0.17, 0.11];
+    for id in ["kodak_portra_400", "fujifilm_velvia_100", "kodak_tri_x_400"] {
+        let p = Params { film: id.into(), frame_mm: 4.0, ..Params::default() };
+        let photo = Photo::new(64, 64, vec![colour; 64 * 64]);
+        let fast = Renderer::new().render(&l, photo.view(), &Params { grain: 0.0, ..p.clone() }, Space::Srgb).unwrap().rgb[0];
+        let part = |x: f64| {
+            let c = Crystals { area_mm: Some([x, 1.0, 1.0, 1.0]), ..Crystals::default() };
+            render_crystals(&l, photo.view(), &p, Space::Srgb, &c, &|_| ()).unwrap().0
+        };
+        let (a, b) = (part(1.0), part(1.1));
+        assert_eq!((a.w, a.h), (250, 250));
+        let mean: [f32; 3] = std::array::from_fn(|k| a.rgb.iter().map(|c| bake::decode(c[k] as f64)).sum::<f64>() as f32 / a.rgb.len() as f32);
+        let d = delta_e(screen_lab(mean.map(|v| encode(v as f64) as f32)), screen_lab(fast));
+        println!("{id}: crystals and fast engine differ by {d:.2}");
+        assert!(d < 3.0, "{id}: {d:.2}");
+        // 0.1 mm is 25 pixels: the same crystals must appear, shifted.
+        for y in (0..250).step_by(7) {
+            for x in 0..225 {
+                let (u, v) = (a.rgb[y * 250 + x + 25], b.rgb[y * 250 + x]);
+                assert!((0..3).all(|k| (u[k] - v[k]).abs() < 2e-3), "{id} at {x}, {y}: {u:?} against {v:?}");
+            }
+        }
+    }
+}
+
+/// Development against what the makers publish: other times and temperatures for the same result, and pushed film.
+#[test]
+fn development_follows_the_published_times() {
+    let l = lib();
+    let dye = |m: &Material, h: f64| m.dye_amount(m.n / 2, m.p[m.n / 2].at((m.h0 + h) as f32)) as f64;
+    // Speed gained at mid grey, in stops.
+    let gain = |id: &str, lab: Lab| {
+        let f = l.find(id).unwrap();
+        let (a, b) = (Material::new(f, 0, 1.0).unwrap(), Material::developed(f, &lab, 1.0).unwrap());
+        let want = dye(&a, 0.0);
+        let rising = dye(&a, 0.5) > want;
+        let h = (0..4000).map(|i| -2.0 + i as f64 * 1e-3).find(|h| (dye(&b, *h) >= want) == rising).unwrap();
+        -h / STOP
+    };
+    // Kodak's table: Tri-X in D-76, 4 3/4 minutes at 24 C do the same as 6 3/4 at 20 C.
+    let g = gain("kodak_tri_x_400", Lab { bath: 1, minutes: Some(4.75), celsius: Some(24.0), ..Lab::default() });
+    assert!(g.abs() < 0.2, "Tri-X at 24 C: {g:+.2} stops");
+    // Ilford's times for HP5 Plus in D-76: 9 1/2 minutes for EI 800, 12 1/2 for EI 1600. Kodak: E100 gains a stop in 8 minutes.
+    for (id, bath, minutes, stops) in [("ilford_hp5_plus", 1, 9.5, 1.0), ("ilford_hp5_plus", 1, 12.5, 2.0), ("kodak_ektachrome_100", 0, 8.0, 1.0)] {
+        let g = gain(id, Lab { bath, minutes: Some(minutes), ..Lab::default() });
+        println!("{id}, {minutes} minutes: {g:+.2} stops, sold as {stops:+}");
+        assert!((g - stops).abs() < 0.45, "{id} at {minutes} minutes: {g:+.2} stops");
+    }
+    // Portra 800 pushed one stop: the sheet's own curves, against 1.3 times the normal time.
+    let f = l.find("kodak_portra_800").unwrap();
+    let real = Material::new(f, 1, 1.0).unwrap();
+    let mine = Material::developed(f, &Lab { minutes: Some(3.25 * 1.3), ..Lab::default() }, 1.0).unwrap();
+    for i in 0..3 {
+        for h in [-1.0, -0.5, 0.0, 0.5, 1.0, 1.5] {
+            // The pushed curve counts exposure from a grey card metered at EI 1600, one stop less light.
+            let (a, b) = (real.p[i].at((real.h0 + h) as f32), mine.p[i].at((mine.h0 + h - STOP) as f32));
+            assert!((a - b).abs() < 0.15, "Portra 800 pushed, layer {i} at {h}: {b:.3}, published {a:.3}");
         }
     }
 }
@@ -365,7 +497,7 @@ fn export_round_trip() {
     assert!(Photo::load(&t).is_ok() && Photo::load(&j).is_ok());
     fs::remove_dir_all(&dir).unwrap();
     assert!((encode(bake::decode(0.5)) - 0.5).abs() < 1e-9);
-    let m = Material::new(lib().find("fujifilm_velvia_100").unwrap(), 0, 0.0, 1.0).unwrap();
+    let m = Material::new(lib().find("fujifilm_velvia_100").unwrap(), 0, 1.0).unwrap();
     let white = Screen::new(&m, Look { glare: 0.0, black: 0.0, space: Space::Srgb }).direct(&m, [0.0; 3]);
     assert!(white.iter().all(|v| (v - 1.0).abs() < 2e-3), "clear film must be screen white: {white:?}");
 }

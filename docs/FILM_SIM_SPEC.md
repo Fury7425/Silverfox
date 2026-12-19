@@ -145,6 +145,8 @@ H_mid  = 10 / ISO   (lux-seconds)
 
 ### 4.3 Scatter and halation
 
+> Superseded. Scatter is the measured MTF curve, applied in the Fourier transform together with halation. Halation strength is calculated from what the crystals and the orange mask let through, its shape from the reflection at every angle and repeated bounces. See `core/src/halo.rs` and `halation()` in `filmprof/crystals.py`.
+
 Both act on linear exposure `E_i`, before the log.
 
 ```
@@ -206,11 +208,17 @@ reversal:  a_i = amax_i - p_i        (the first developer uses up the silver; th
 
 For reversal films, `P_i(h) = amax_i - a_published(h)`, which rises with exposure like a negative. The same code then serves both. `amax_i` is the sum of the curve's sublayer `amount` values, so it needs no extra field.
 
+> Superseded for negative films: `M` is fitted to a measured ColorChecker print (US 5,985,529). See `interaction()` in `filmprof/crystals.py`.
+
 **Starting values [start].** All nine `M_ij = 0.15`, B&W single value 0.10, papers 0. With a neutral slope of 0.58 this raises single-colour contrast about 24% over neutral: `(1 - 0.15*0.58) / (1 - 0.45*0.58)`. `K_dir`: Gaussian with σ of 12 um. The spektrafilm author calls 10 to 15 um a guess that needs a better source. The sheet's MTF can pin this down; see 6.4.
+
+> Superseded: development time, temperature, developer and agitation are simulated crystal by crystal. See `core/src/chemistry.rs`.
 
 **Push and pull.** Use measured curves when a sheet has them. Otherwise approximate: multiply the slope around `h_mid` by 1.15 per stop pushed (darktable's manual uses "about 15%"), and lower the exposure by one stop. Mark it as approximate in the UI.
 
 ### 4.5 Grain
+
+> Superseded. The engine uses coupler exhaustion, fog and crystal sizes read from the published curves. The formula is `noise()` in `filmprof/crystals.py`; the README says how it was tested. Print Grain Index can be converted after all: graininess = 80 log10(rms) + constant (US 5,629,769).
 
 Grain is randomness in how many crystals develop in each small area, so add it to `p_i`, before the film is printed. Paper contrast then amplifies it, as in reality.
 
@@ -257,7 +265,7 @@ hp_j     = log10(Ep_j) + o_j
 
 `Y` and `M` are filter settings in Kodak CC units, where 100 CC is a density of 1.0. `w_Y` covers roughly 400 to 500 nm and `w_M` 500 to 600 nm, with soft edges about 10 nm wide.
 
-**Automatic balance.** Solve the three unknowns `t, Y, M` so that mid grey prints as a neutral of L* = 50 (Newton's method, start from 55Y + 65M). That start point is Kodak's recommended first filter pack for Endura paper **[sheet]**, so a solution far from it suggests bad data. Errors in `o_j` are absorbed by the solve and only shift the filter numbers, so allow slightly negative filter values with a warning. User controls are then offsets from neutral: print brightness, yellow/blue, magenta/green.
+**Automatic balance.** Solve the three unknowns `t, Y, M` so that mid grey prints as a neutral of L* = 50, or of visual density 1.0 on cinema print film (`grey_card`, Kodak H-61B) (Newton's method, start from 55Y + 65M). That start point is Kodak's recommended first filter pack for Endura paper **[sheet]**, so a solution far from it suggests bad data. Errors in `o_j` are absorbed by the solve and only shift the filter numbers, so allow slightly negative filter values with a warning. User controls are then offsets from neutral: print brightness, yellow/blue, magenta/green.
 
 **Auto print exposure**, on by default: re-solve `t` when film exposure changes. Overexposing Portra by 2 stops should then show the film's change in character, not just a brighter picture. That is what a lab does.
 
@@ -309,12 +317,12 @@ One JSON file per material in `profiles/film/` or `profiles/print/`. The app lis
     {
       "name": "normal",
       "layers": [                       // curve = sum of 1-3 normal CDFs
-        { "sublayers": [ { "amount": 0.9, "center": -2.0, "width": 0.45, "grains_per_um2": 8.0 } ] }
+        { "sublayers": [ { "amount": 0.9, "center": -2.0, "width": 0.31, "grains_per_um2": 0.8, "diameter_um": 1.2 } ], "fog": 0.03, "exhaustion": 2.4 }
       ]
     }
   ],
-  "coupling": { "matrix": [[0.15,0.15,0.15],[0.15,0.15,0.15],[0.15,0.15,0.15]], "sigma_um": 12 },
-  "grain": { "uniformity": 0.9, "cloud_um": 1.5 },
+  "coupling": { "matrix": [[0.15,0.15,0.15],[0.15,0.15,0.15],[0.15,0.15,0.15]], "sigma_um": 12, "spread": 0.3 },
+  "grain": { "cloud_um": 1.5 },
 
   "quality": "sheet",                   // sheet | scans | measured   (shown in the UI)
   "sources": { "curves": "E-4050 p4, digitised", "dye": "estimated from 5207" }

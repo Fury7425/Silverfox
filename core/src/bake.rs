@@ -1,16 +1,17 @@
 //! Spectral maths, collapsed into small tables once per film, paper and filter setting (8).
 
 use crate::{
-    profile::{Polarity, Profile, Sublayer, Viewing},
+    chemistry::{Lab, develop},
+    profile::{Development, Polarity, Profile, Sublayer, TRIM, Viewing},
     render::Filter,
     spectra::*,
     upsample,
 };
 use rayon::prelude::*;
 
-const STEP: f64 = 0.01;
-const LO: f64 = -6.0;
-const GRID: usize = 1101; // LO .. +5 around mid grey
+pub(crate) const STEP: f64 = 0.01;
+pub(crate) const LO: f64 = -6.0;
+pub(crate) const GRID: usize = 1101; // LO .. +5 around mid grey
 pub const STOP: f64 = std::f64::consts::LOG10_2;
 
 /// A curve on a regular grid; beyond its ends the end value holds.
@@ -33,7 +34,7 @@ impl Curve {
 }
 
 /// Normal cumulative distribution (Numerical Recipes erfc fit, error below 1.2e-7).
-fn cdf(x: f64) -> f64 {
+pub(crate) fn cdf(x: f64) -> f64 {
     let z = x.abs() / std::f64::consts::SQRT_2;
     let t = 1.0 / (1.0 + 0.5 * z);
     const C: [f64; 10] = [
@@ -47,7 +48,7 @@ fn cdf(x: f64) -> f64 {
 #[derive(Debug, Clone)]
 pub struct Material {
     pub n: usize,
-    reversal: bool,
+    pub(crate) reversal: bool,
     reflection: bool,
     /// Log exposure of mid grey.
     pub h0: f64,
@@ -59,46 +60,73 @@ pub struct Material {
     pub m: [[f64; 3]; 3],
     /// Published development on a neutral patch.
     pub p: Vec<Curve>,
-    /// The same without inhibition, against reduced log exposure.
-    pub g: Vec<Curve>,
-    /// Grain variance times pixel area in um^2, against reduced log exposure (4.5).
+    /// Reduced log exposure, after inhibition, to the exposure that gives the same development on a neutral patch.
+    pub eff: Vec<Curve>,
+    /// Grain variance times pixel area in um^2 (4.5).
     pub grain: Vec<Curve>,
+    /// The emulsions of each layer, and its fog and coupler exhaustion, for developing crystal by crystal.
+    pub(crate) emulsions: Vec<Vec<Sublayer>>,
+    pub(crate) chemistry: Vec<(f64, f64)>,
     balance: Spec,
+    /// Luminance of a printed grey card, relative to the blank material.
+    pub grey: f64,
 }
 
 impl Material {
-    /// `push`: approximate extra development in stops, 15% more contrast each. `interaction`: 1 is the real film.
-    pub fn new(p: &Profile, dev: usize, push: f64, interaction: f64) -> Result<Material, String> {
-        let d = p.developments.get(dev).ok_or("no such development")?;
+    /// One of the profile's published developments. `interaction`: 1 is the real film.
+    pub fn new(p: &Profile, dev: usize, interaction: f64) -> Result<Material, String> {
+        Material::build(p, p.developments.get(dev).ok_or("no such development")?, interaction, interaction > 1.0)
+    }
+
+    /// Developed in another bath, time, temperature or agitation than the data sheet's.
+    pub fn developed(p: &Profile, lab: &Lab, interaction: f64) -> Result<Material, String> {
+        Material::build(p, &develop(p, lab)?, interaction, true)
+    }
+
+    /// `unusual`: the layers may act on each other more than the curves allow; give them as much as stays stable.
+    fn build(p: &Profile, d: &Development, interaction: f64, unusual: bool) -> Result<Material, String> {
         let n = p.layers.len();
         let h0 = p.h_mid.unwrap_or_else(|| 10.0 / d.ei.or(p.iso).unwrap_or(100.0)).log10();
-        let k = 1.15f64.powf(push);
-        let u = p.grain.map_or(0.0, |g| g.uniformity);
+        let reversal = p.polarity == Polarity::Reversal;
         let spec = |v: &Vec<f64>| -> Spec { std::array::from_fn(|i| v[i]) };
-        let subs: Vec<Vec<Sublayer>> = d
-            .layers
-            .iter()
-            .map(|l| l.sublayers.iter().map(|s| Sublayer { center: h0 + (s.center - h0) / k, width: s.width / k, ..*s }).collect())
-            .collect();
+        let subs: Vec<Vec<Sublayer>> = d.layers.iter().map(|l| l.sublayers.clone()).collect();
         let dev_at = |i: usize, h: f64| -> f64 { subs[i].iter().map(|s| s.amount * cdf((h - s.center) / s.width)).sum() };
+        // Variance of dye times area. Developed crystals sit at random, and each uses up coupler that its neighbours then lack:
+        // dye = full (1 - exp(-c g)) / (1 - exp(-c)) for a developed share g. See noise() in filmprof/crystals.py.
         let var_at = |i: usize, h: f64| -> f64 {
+            let (c, fog) = (d.layers[i].exhaustion.max(1e-3), d.layers[i].fog);
+            let full = -(-c).exp_m1();
+            let base = -(-c * fog).exp_m1() / full;
             let one = |s: &Sublayer| {
                 let f = cdf((h - s.center) / s.width);
-                s.grains_per_um2.map_or(0.0, |r| s.amount * s.amount * f * (1.0 - u * f) / r)
+                // Slide film: the dye comes from the crystals the light left alone.
+                let f = if reversal { 1.0 - f } else { f };
+                let left = 1.0 - (base + (1.0 - base) * f) * full;
+                s.grains_per_um2.map_or(0.0, |r| (s.amount / (1.0 - base) * c / full * left).powi(2) * (-left.ln() / c) / r)
             };
-            subs[i].iter().map(one).sum()
+            let trim = &d.layers[i].grain_trim;
+            let sum: f64 = subs[i].iter().map(one).sum();
+            if trim.is_empty() {
+                return sum;
+            }
+            let t = ((h - h0 + 3.0) * 10.0).clamp(0.0, (TRIM - 1) as f64);
+            let j = (t as usize).min(TRIM - 2);
+            sum * (trim[j] + (trim[j + 1] - trim[j]) * (t - j as f64))
         };
         let hs: Vec<f64> = (0..GRID).map(|i| h0 + LO + STEP * i as f64).collect();
         let lo = (h0 + LO) as f32;
         let curve = |v: Vec<f64>| Curve { lo, v: v.into_iter().map(|x| x as f32).collect() };
         let neutral: Vec<Vec<f64>> = (0..n).map(|i| hs.iter().map(|h| dev_at(i, *h)).collect()).collect();
         let mut m = [[0.0; 3]; 3];
-        let (mut g, mut grain) = (Vec::new(), Vec::new());
+        let mut eff = Vec::new();
+        // A profile that is unstable by itself is refused below.
+        let steepest = |i: usize| (1..GRID).map(|q| (0..n).map(|j| p.coupling.matrix[i][j] * (neutral[j][q] - neutral[j][q - 1]) / STEP).sum::<f64>()).fold(0.0, f64::max);
+        let limit = if unusual { 0.9 / (0..n).map(steepest).fold(1e-9, f64::max) } else { f64::INFINITY };
         for i in 0..n {
             for j in 0..n {
-                m[i][j] = p.coupling.matrix[i][j] * interaction;
+                m[i][j] = p.coupling.matrix[i][j] * interaction.min(limit);
             }
-            // Reduced exposure h' = h - sum(M P). Because g(h') = P(h), a uniform neutral patch comes out exactly as published.
+            // Reduced exposure h' = h - sum(M P). Reading it back the other way, a uniform neutral patch comes out exactly as published.
             let red: Vec<f64> = (0..GRID).map(|q| hs[q] - (0..n).map(|j| m[i][j] * neutral[j][q]).sum::<f64>()).collect();
             if red.windows(2).any(|w| w[1] <= w[0]) {
                 return Err(format!("{} / {}: layer interaction too strong for the curve slope", p.id, d.name));
@@ -113,16 +141,16 @@ impl Material {
                     hs[q] + STEP * (x - red[q]) / (red[q + 1] - red[q])
                 })
                 .collect();
-            g.push(curve(back.iter().map(|h| dev_at(i, *h)).collect()));
-            grain.push(curve(back.iter().map(|h| var_at(i, *h)).collect()));
+            eff.push(curve(back));
         }
+        let grain = (0..n).map(|i| curve(hs.iter().map(|h| var_at(i, *h)).collect())).collect();
         let mut amax = [0.0; 3];
         for i in 0..n {
             amax[i] = subs[i].iter().map(|s| s.amount).sum();
         }
         Ok(Material {
             n,
-            reversal: p.polarity == Polarity::Reversal,
+            reversal,
             reflection: p.view == Viewing::Reflection,
             h0,
             sens: p.layers.iter().map(|l| spec(&l.log_sensitivity).map(|v| 10f64.powf(v))).collect(),
@@ -131,9 +159,12 @@ impl Material {
             amax,
             m,
             p: neutral.into_iter().map(curve).collect(),
-            g,
+            eff,
             grain,
+            chemistry: d.layers.iter().map(|l| (l.fog, l.exhaustion)).collect(),
+            emulsions: subs,
             balance: illuminant(&p.balance_illuminant).ok_or("unknown illuminant")?,
+            grey: p.grey_card.unwrap_or_else(y50),
         })
     }
 
@@ -153,8 +184,15 @@ impl Material {
                 return 0.0;
             }
             let red = h[i] - (0..self.n).map(|j| self.m[i][j] * p0[j]).sum::<f64>();
-            self.dye_amount(i, self.g[i].at(red as f32)) as f64
+            self.dye_amount(i, self.p[i].at(self.eff[i].at(red as f32))) as f64
         })
+    }
+
+    /// The film itself on a light table, against the bare light.
+    pub fn on_light_table(&self, dyes: V3, space: Space) -> [f32; 3] {
+        let (t, c) = (self.transmittance(dyes), cie());
+        let y: f64 = (0..N).map(|l| c.d50[l] * c.cmf[l][1]).sum();
+        to_display(space, std::array::from_fn(|k| (0..N).map(|l| t[l] * c.d50[l] * c.cmf[l][k]).sum::<f64>() / y)).map(|v| v as f32)
     }
 
     fn transmittance(&self, a: V3) -> Spec {
@@ -290,23 +328,23 @@ impl Printer {
         self.view.xyz(&self.paper.transmittance(a))
     }
 
-    /// One exposure offset, shared by all layers, that prints `h` at L* 50.
+    /// One exposure offset, shared by all layers, that prints `h` as bright as a grey card should be.
     fn common(&self, h: V3, s: V3) -> f64 {
         let (mut lo, mut hi) = (-8.0, 8.0);
         for _ in 0..50 {
             let t = (lo + hi) / 2.0;
-            if self.print_xyz(h, s.map(|v| v + t))[1] > y50() { lo = t } else { hi = t }
+            if self.print_xyz(h, s.map(|v| v + t))[1] > self.paper.grey { lo = t } else { hi = t }
         }
         (lo + hi) / 2.0
     }
 
-    /// Log exposure offsets that print the reference grey card as a neutral L* 50; `exposed` is the same card at the chosen
+    /// Log exposure offsets that print the reference grey card as a neutral grey (L* 50, or the print film's laboratory aim); `exposed` is the same card at the chosen
     /// film exposure, for which only brightness is corrected, as a lab does.
     pub fn balance(&self, film: &Material, reference: V3, exposed: V3) -> V3 {
         let h = Self::log_exposure(&self.neutral, &film.transmittance(reference));
         let mut s = [self.common(h, [0.0; 3]); 3];
         if self.paper.n == 3 {
-            let goal = lab(self.view.white.map(|w| w * y50()), self.view.white);
+            let goal = lab(self.view.white.map(|w| w * self.paper.grey), self.view.white);
             let miss = |s: V3| {
                 let l = lab(self.print_xyz(h, s), self.view.white);
                 [l[0] - goal[0], l[1] - goal[1], l[2] - goal[2]]
@@ -341,6 +379,7 @@ impl Printer {
 pub struct Lut {
     n: [usize; 3],
     step: [usize; 3],
+    lo: [f32; 3],
     scale: [f32; 3],
     data: Vec<[f32; 3]>,
 }
@@ -349,13 +388,13 @@ const LUT3: usize = 41;
 const LUT1: usize = 1025;
 
 impl Lut {
-    /// `f` gets the transmittance spectrum of the material at each node.
-    fn build(m: &Material, f: impl Fn(&Spec) -> V3 + Sync) -> Lut {
+    /// Covers dye amounts `lo` to `hi`. `f` gets the transmittance spectrum of the material at each node.
+    fn build(m: &Material, lo: V3, hi: V3, f: impl Fn(&Spec) -> V3 + Sync) -> Lut {
         let n: [usize; 3] = std::array::from_fn(|k| if k >= m.n { 1 } else if m.n == 1 { LUT1 } else { LUT3 });
         let axis = |k: usize| -> Vec<Spec> {
             (0..n[k])
                 .map(|i| {
-                    let a = if n[k] > 1 { m.amax[k] * i as f64 / (n[k] - 1) as f64 } else { 0.0 };
+                    let a = if n[k] > 1 { lo[k] + (hi[k] - lo[k]) * i as f64 / (n[k] - 1) as f64 } else { 0.0 };
                     std::array::from_fn(|l| 10f64.powf(-a * m.dye.get(k).map_or(0.0, |d| d[l])))
                 })
                 .collect()
@@ -372,7 +411,8 @@ impl Lut {
         Lut {
             n,
             step: [n[1] * n[2], if n[1] > 1 { n[2] } else { 0 }, if n[2] > 1 { 1 } else { 0 }],
-            scale: std::array::from_fn(|k| if n[k] > 1 { (n[k] - 1) as f32 / m.amax[k] as f32 } else { 0.0 }),
+            lo: lo.map(|v| v as f32),
+            scale: std::array::from_fn(|k| if n[k] > 1 { ((n[k] - 1) as f64 / (hi[k] - lo[k])) as f32 } else { 0.0 }),
             data,
         }
     }
@@ -382,7 +422,7 @@ impl Lut {
         let (mut f, mut p) = ([0f32; 3], 0);
         for k in 0..3 {
             if self.n[k] > 1 {
-                let x = (a[k] * self.scale[k]).clamp(0.0, (self.n[k] - 1) as f32);
+                let x = ((a[k] - self.lo[k]) * self.scale[k]).clamp(0.0, (self.n[k] - 1) as f32);
                 let i = (x as usize).min(self.n[k] - 2);
                 f[k] = x - i as f32;
                 p += i * self.step[k];
@@ -479,7 +519,11 @@ impl Screen {
     }
 
     fn rgb(&self, t: &Spec) -> V3 {
-        let x = self.view.xyz(t);
+        self.show(self.view.xyz(t))
+    }
+
+    /// Display values of light reaching the eye, XYZ relative to D50 white.
+    fn show(&self, x: V3) -> V3 {
         let b = self.black;
         let x = std::array::from_fn(|k| (x[k] - b * self.view.white[k]).max(0.0) / (1.0 - b));
         display_with(&self.matrix, x, &self.ok)
@@ -490,7 +534,7 @@ impl Screen {
     }
 
     pub fn table(&self, m: &Material) -> Lut {
-        Lut::build(m, |t| self.rgb(t))
+        Lut::build(m, [0.0; 3], m.amax, |t| self.rgb(t))
     }
 }
 
@@ -507,7 +551,7 @@ impl Finish {
 
     /// `offset`: per-layer log exposure of the print.
     pub fn print(film: &Material, pr: Printer, offset: V3, look: Look) -> Finish {
-        let table = Lut::build(film, |t| Printer::log_exposure(&pr.weight, t));
+        let table = Lut::build(film, [0.0; 3], film.amax, |t| Printer::log_exposure(&pr.weight, t));
         let screen = Screen::new(&pr.paper, look).table(&pr.paper);
         Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), screen }
     }
@@ -517,11 +561,47 @@ impl Finish {
     pub fn at(&self, a: [f32; 3]) -> [f32; 3] {
         match &self.paper {
             None => self.screen.at(a),
-            Some((table, paper, s)) => {
-                let h = table.at(a);
-                self.screen.at(std::array::from_fn(|j| if j < paper.n { paper.dye_amount(j, paper.p[j].at(h[j] + s[j])) } else { 0.0 }))
+            Some((table, paper, s)) => self.develop_print(paper, s, table.at(a)),
+        }
+    }
+
+    fn develop_print(&self, paper: &Material, s: &[f32; 3], h: [f32; 3]) -> [f32; 3] {
+        self.screen.at(std::array::from_fn(|j| if j < paper.n { paper.dye_amount(j, paper.p[j].at(h[j] + s[j])) } else { 0.0 }))
+    }
+
+    /// Average light through a patch of dye clouds to display values.
+    pub fn from_light(&self, c: &Clouds, light: [f32; 3]) -> [f32; 3] {
+        match (&self.paper, &c.eye) {
+            (Some((_, paper, s)), _) => self.develop_print(paper, s, light.map(f32::log10)),
+            (None, Some(eye)) => eye.show(light.map(f64::from)).map(|v| v as f32),
+            (None, None) => [0.0; 3],
+        }
+    }
+}
+
+/// Light through separate dye clouds. Between them the film is clear, in them far denser than on average, so light must be added up
+/// cell by cell before the paper or the eye gets it.
+pub struct Clouds {
+    /// Dye amounts to log10 of the paper's exposure or, for slides, of the XYZ seen.
+    table: Lut,
+    eye: Option<Screen>,
+}
+
+impl Clouds {
+    pub fn new(film: &Material, print: Option<&Printer>, look: Look) -> Clouds {
+        let (lo, hi) = ([-0.35; 3], film.amax.map(|a| 1.6 * a + 0.6));
+        match print {
+            Some(pr) => Clouds { table: Lut::build(film, lo, hi, |t| Printer::log_exposure(&pr.weight, t)), eye: None },
+            None => {
+                let eye = Screen::new(film, look);
+                Clouds { table: Lut::build(film, lo, hi, |t| eye.view.xyz(t).map(|v| v.max(1e-30).log10())), eye: Some(eye) }
             }
         }
+    }
+
+    #[inline]
+    pub fn light(&self, dyes: [f32; 3]) -> [f32; 3] {
+        self.table.at(dyes).map(|v| (v * std::f32::consts::LN_10).exp())
     }
 }
 
@@ -535,50 +615,4 @@ pub fn finish_direct(film: &Material, print: Option<(&Printer, V3)>, look: Look,
             Screen::new(&pr.paper, look).direct(&pr.paper, q)
         }
     }
-}
-
-/// Halation ring kernel as three non-negative Gaussians (4.3): (weight, sigma in um).
-pub fn halation_kernel(thickness_um: f64, index: f64) -> [(f64, f64); 3] {
-    const M: usize = 4800;
-    const SIG: [f64; 3] = [0.45, 0.9, 2.0]; // in units of 2 t
-    let x = |i: usize| 12.0 * (i + 1) as f64 / M as f64;
-    // Enclosed energy of the physical kernel.
-    let mut e: Vec<f64> = Vec::with_capacity(M);
-    let mut sum = 0.0;
-    for i in 0..M {
-        let (c1, s1) = (x(i).atan().cos(), index * x(i).atan().sin());
-        let refl = if s1 >= 1.0 {
-            1.0
-        } else {
-            let c2 = (1.0 - s1 * s1).sqrt();
-            let (rs, rp) = ((index * c1 - c2) / (index * c1 + c2), (c1 - index * c2) / (c1 + index * c2));
-            (rs * rs + rp * rp) / 2.0
-        };
-        sum += refl * x(i) / (1.0 + x(i) * x(i)).powi(2);
-        e.push(sum);
-    }
-    let rows: Vec<[f64; 4]> = (0..M)
-        .step_by(12)
-        .map(|i| std::array::from_fn(|k| if k < 3 { 1.0 - (-x(i) * x(i) / (2.0 * SIG[k] * SIG[k])).exp() } else { e[i] / sum }))
-        .collect();
-    // Least squares with weights adding up to 1: search the simplex, then refine.
-    let cost = |a: f64, b: f64| -> f64 { rows.iter().map(|g| (a * g[0] + b * g[1] + (1.0 - a - b) * g[2] - g[3]).powi(2)).sum() };
-    let (mut best, mut at, mut step) = (f64::MAX, (0.3, 0.3), 0.1);
-    for _ in 0..6 {
-        let c = at;
-        for p in -10..=10 {
-            for q in -10..=10 {
-                let (a, b) = (c.0 + step * p as f64, c.1 + step * q as f64);
-                if a >= 0.0 && b >= 0.0 && a + b <= 1.0 {
-                    let v = cost(a, b);
-                    if v < best {
-                        (best, at) = (v, (a, b));
-                    }
-                }
-            }
-        }
-        step /= 5.0;
-    }
-    let u = 2.0 * thickness_um;
-    [(at.0, SIG[0] * u), (at.1, SIG[1] * u), (1.0 - at.0 - at.1, SIG[2] * u)]
 }

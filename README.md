@@ -10,24 +10,78 @@ The engine and a command-line program exist. The desktop app does not yet.
 silverfox-cli list
 silverfox-cli render photo.nef out.jpg --film kodak_portra_400
 silverfox-cli render photo.nef out.tif --film kodak_tri_x_400 --filter Red25 --grade 4
+silverfox-cli render photo.nef out.jpg --film kodak_tri_x_400 --developer 1 --minutes 11 --celsius 20 --ev -1
+silverfox-cli render photo.nef out.jpg --film kodak_portra_400 --crystals
+silverfox-cli microscope photo.nef out.jpg --film kodak_portra_400 --at 0.5,0.5
 ```
 
-Run it next to the `profiles` folder. Without arguments it prints all options.
+Run it next to the `profiles` folder. Without arguments it prints all options. `list` shows every film's developers and their published times.
+
+`--crystals` develops every crystal of the film instead of using their statistics. It takes minutes.
+
+## How close it is
+
+`python filmprof/fidelity.py` compares every finished film with its published measurements. Reading the printed charts is itself only good to about 1 %, and to about 4 % for Vision3 250D, whose charts are pictures read by eye.
+
+| What | Distance from the published figure |
+|---|---|
+| Density curves | 0.0 to 0.4 % of the density range. Against the sheet itself for Kodak negative and all black-and-white films, against spektrafilm's reading of the sheet for the others |
+| Sharpness (MTF) | 0.0 to 0.4 points of 100, for the 17 films with a published curve |
+| Grain | Vision3 at every exposure: 0.1 to 0.9 %. Other films have one published figure, which is met |
+| Light sensitivity, dye colours | Taken straight from the sheet for nine and four films. Others through spektrafilm |
+| Colour of a real photographed chart | Average error 4.5 a*b* units, about a tenth of the colours' strength; hue 3 degrees. Vision 500T 5279 on print film, from US 5,985,529. The simulated film is its successor 5219. The layer interaction was fitted to this same chart; patches left out of the fit are 5.1 off |
+| The same chart from an ordinary RGB photo | 11 units. RGB does not say which wavelengths a colour is made of, so the program has to guess. This is now the largest colour error |
+| Development time, ECN-2 | 0.01 density over 2:20 to 3:40 (Kodak's plots for Vision3 200T), 0.02 over 102 to 110 F |
+| Development time, other films | Portra 800 pushed 1 and 2 stops: about 2 % of the range, without fitting. Tri-X and T-MAX at 20 to 24 C: about 1 %. Ilford's push times for HP5 Plus gain 0.9 and 1.7 stops instead of 1 and 2 |
+
+No published measurement exists for halation, so it can only be checked against one real CineStill 800T photo. The glow's colour agrees.
 
 ## What is measured and what is estimated
 
 | Part | Source |
 |---|---|
-| Colour film and paper curves, sensitivities, dyes | Manufacturer sheets, through spektrafilm |
+| Colour negative density curves | Kodak: the sheets' vector charts, read through the bands of a real densitometer. Others: spektrafilm |
+| Colour paper curves, other sensitivities and dyes | Manufacturer sheets, through spektrafilm. Vision3 250D and Verita get the mean dye correction of the three Vision3 films with printed dye curves |
 | Black-and-white curves, push curves, sensitivities | Kodak and Ilford sheets, read from the PDF's vector paths |
-| Tri-X and T-MAX grain and sharpness | Published granularity and MTF |
-| Colour film grain, halation strength, layer interaction | Starting estimates |
-| "Lab scan (generic)", "500T without rem-jet" | Designed for Silverfox, not fitted to a real scanner or film |
+| Grain | Published rms granularity: every exposure for the four Vision3 films, one figure for E100, Tri-X, T-MAX and the Fuji films. Portra, Ektar, Gold and UltraMax: Kodak's Print Grain Index, put on the rms scale with two Kodak patents. C200 uses Superia 200's figure. Not published, so borrowed or scaled: Verita 200D and the Ilford films. Kodachrome 64's 10 is the commonly quoted figure, not confirmed |
+| Sharpness (light scatter) | Published MTF curves, per layer for Kodak, one visual curve for Fuji. Gold, UltraMax, Verita and Kodachrome borrow a relative's. Ilford: estimate |
+| Layer interaction, negative films | Fitted to the measured print of a ColorChecker on Vision 500T (US 5,985,529), printed at Kodak's laboratory aim density. Gold, UltraMax, Ektar, C200 and X-TRA: its split between layers with the strength measured on two consumer films in US 6,696,232. Slide films: estimate |
+| Halation | Calculated: what the crystals and the orange mask let through, reflection at the back of the base at every angle, repeated bounces. Antihalation silver from US 5,318,885 and 6,696,232. Assumed: reflection of the undeveloped emulsion (35 %), the pressure plate (5 %) and rem-jet (1 %) |
+| Development | A law for single crystals, see below |
+| Crystal sizes, counts and layers | Inferred, see below. Real recipes are trade secrets |
+| Dye diffusion (1 um) | Starting estimate |
+| "Lab scan (generic)", "500T without rem-jet", "500T blue glow (imaginary)" | Designed for Silverfox, not fitted to a real scanner or film |
+
+## How development works
+
+Developer, time, temperature and agitation are free. `core/src/chemistry.rs` and `filmprof/chemistry.py` hold the same law:
+
+1. A crystal starts to develop at a random moment, sooner the more photons it caught. Longer development lets crystals with fewer photons in, so speed and fog rise.
+2. Once started it turns to silver, ever slower as it is used up. Longer development gives more silver and dye per crystal, so contrast and grain rise.
+3. Temperature, agitation and developer set the speed of the clock.
+
+`python filmprof/chemistry.py` fits and tests it. Two things are weaker than the rest. The E-6 first developer is set so that 8 minutes gain one stop, as Kodak says, and its temperature response is assumed. C-41 temperature comes from the chart of one kit maker. Colours shifting because a bottom layer develops late is not simulated.
+
+## How the crystals are worked out
+
+1. A crystal becomes developable after absorbing 6 photons. They arrive at random, so a film's published curve is really a list of crystal sizes, and can be read as one.
+2. The published grain then says how many crystals there are.
+3. Developed crystals compete for the coupler around them, so dye clouds merge instead of adding up.
+
+`python filmprof/crystals.py` tests this on two 400-speed Kodak films whose full recipes and measurements are printed in US patent 6,696,232. Given only the recipe, the red and green layers come out within 0.2 log exposure of the measured speed (mean error -0.03, spread 0.07; a stop is 0.3). Grain is 6 % high, 7 % low and 8 % high for three layers and 79 % high for the fourth. The blue layers fail: their thick crystals come out about 1.5 to 2 stops too slow.
+
+`--crystals` and `filmprof/develop.py` develop these crystals one by one. Their density meets the published curve within 0.02. Their grain is within about 10 % of the published figure, except in the deepest shadows, where it comes out up to a quarter too fine.
+
+Silver weight is never an input. The films come out at about 2 to 13 g/m2 (Superia X-TRA 400 at 20 is the exception); the patent's printed recipes contain 6.7 and 7.5.
 
 ## Where this differs from the spec
 
 - **Print balance** is solved as one exposure offset per paper layer, not as lamp time plus yellow and magenta filters. The paper curves in use are already centred on a printed mid grey, so absolute filter numbers cannot be recovered. The yellow and magenta controls still act as real filters.
-- **Layer interaction** is scaled down for steep films. The spec's 0.15 assumes a slope of 0.58 and is unstable for slides.
+- **Layer interaction** comes from measurements for negative films. Part of it acts on the spot and part spreads sideways, which is what the MTF curves need. Slides keep the spec's 0.15, scaled down for their steeper curves. If the slider or long development asks for more than a curve allows, the engine uses the largest stable amount.
+- **Scatter** uses the measured MTF curve itself instead of a Gaussian.
+- **Push and pull** are real development times instead of a change of slope.
+- **Print film** puts a grey card at visual density 1.0, as Kodak's laboratory aim asks, so cinema prints are darker than paper prints. Paper keeps L* 50.
+- **Grain** follows coupler exhaustion instead of the spec's uniformity, and includes the crystals that develop without light.
 - **Partly clipped RAW highlights** are rebuilt from the channels that are not clipped.
 - **"Print neutral for"** is new: daylight, the film's own light, or the light the camera measured. Daylight is the default, so tungsten film does not turn daylight photos blue.
 - **Colour negative films** use the generic lab scan by default. The papers are a choice.
@@ -37,5 +91,9 @@ Not built yet: scene light chosen by the user (4.1), viewing under anything but 
 ## Develop
 
 - `core/`: the engine (Rust). `cargo test --release` runs the checks from section 8 of the spec. GitHub Actions builds the Windows program.
-- `filmprof/`: builds the profiles (Python with numpy, scipy, Pillow). `from_spektrafilm.py`, `from_sheets.py` and `scan_profile.py` write `profiles/`, `make_data.py` writes the CIE table. `from_sheets.py` needs the PDFs, which are not in the repo.
+- `filmprof/`: builds the profiles (Python with numpy, scipy, Pillow). `from_spektrafilm.py`, `from_sheets.py` and `scan_profile.py` write `profiles/`, `make_data.py` writes the CIE table. `from_sheets.py`, `measured.py` and `colour_sheets.py` need the PDFs, which are not in the repo.
+- `filmprof/measured.py` and `filmprof/colour_sheets.py`: digitise sharpness, grain, density, sensitivity and dyes from the colour sheets. `filmprof/crystals.py` turns them into crystals.
+- `filmprof/fidelity.py`: scores every film against its published measurements. `filmprof/chart.py`: against the real colour chart.
+- `filmprof/develop.py PHOTO FILM OUT.jpg`: develops the whole frame from every crystal, tens of billions of them, and prints it through the dye clouds. Takes minutes. `check` compares its density and grain with the published figures.
+- `filmprof/microscope.py`: shows the crystals, photons and dye clouds in a tiny patch of a photo.
 - `filmprof/reference.py`: an independent, slow version of the whole simulation. `python filmprof/reference.py vectors` writes the numbers the Rust tests compare against.

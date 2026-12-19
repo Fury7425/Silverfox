@@ -6,9 +6,8 @@ in sources/digitised/<id>.json: those are the source, the profile JSON is genera
 import json
 import numpy as np
 from PIL import Image
-from scipy.optimize import least_squares
-import pdfvec
-from common import ROOT, WL, curve, fit_cdfs, grains, sublayers, arr, save
+import crystals, pdfvec
+from common import ROOT, WL, curve, fit_cdfs, sublayers, arr, save
 
 SHEETS = ROOT/"sources/sheets"
 PAGES, CACHE = {}, {}
@@ -43,13 +42,6 @@ def wedge_sens(x, y):
     x, y = x[(y > 0.02)], y[(y > 0.02)]
     planck = lambda nm: nm**-5.0/np.expm1(1.4387769e7/(nm*2850.0))
     y = spread(x, y-np.log10(planck(x)/planck(560.0))); return y-y.max()
-
-def fit_mtf(f, m, gamma):
-    """Spec 6.4: scatter sigma, inhibition m and inhibitor spread from the MTF curve. Returns um, log-exposure/density, um."""
-    g = lambda f, s: np.exp(-2*np.pi**2*(s*1e-3*f)**2)
-    mod = lambda x: g(f, x[0])*(1-x[1]*gamma*g(f, x[2]))/(1-x[1]*gamma)
-    r = least_squares(lambda x: np.log(mod(x))-np.log(m), (4, 0.1, 15), bounds=((0.5, 0.0, 6), (12, 0.6, 60)))
-    return r.x, float(np.sqrt(np.mean((mod(r.x)-m)**2)))
 
 KODAK = {
  "kodak_tri_x_400": dict(name="Tri-X 400", iso=400, rms=0.017, pdf="kodak_trix400_F-4017", doc="Kodak F-4017 (2016)",
@@ -88,9 +80,10 @@ ILFORD = {
  "ilford_xp2_super": dict(name="XP2 Super 400", iso=400, process="C-41", rms=(0.0076, "C-41 speed rule, spec 4.5"), pdf="ilford_xp2", curve=(2, 11, (327.5, 0), (491.2, 4), (267.5, 0), (389.1, 3)),
     sens=(2, 1, (113.8, 400), (244.2, 650), (645.7, 0), (697.7, 1)), dev="C-41")}   # axis unlabelled on this sheet: HP5's scale assumed
 
+THICK = ("kodak_tri_x_400", "ilford_pan_f_plus", "ilford_fp4_plus", "ilford_hp5_plus")       # classic crystals; T-MAX and Delta use flat ones
+
 def film(fid, s, sens, devs, mtf, sources, raw):
-    layers = [{"name": "silver image" if s.get("process") != "C-41" else "dye image", "log_sensitivity": arr(np.maximum(sens, -9), 3), "dye": [1.0]*81,
-               "scatter": {"amount": 1.0, "sigma_um": round(mtf[0], 2)}, "halation": 0.02}]
+    layers = [{"name": "silver image" if s.get("process") != "C-41" else "dye image", "log_sensitivity": arr(np.maximum(sens, -9), 3), "dye": [1.0]*81, "mtf": [], "halation": 0.02}]
     out, fog = [], None
     for n, (name, ei, (h, d), note) in enumerate(devs):
         f = float(d.min()); fog = f if fog is None else fog
@@ -99,13 +92,14 @@ def film(fid, s, sens, devs, mtf, sources, raw):
         at = 10/(ei or s["iso"]); g = float(curve(np.log10(at), subs))
         slope = float((curve(np.log10(at)+.15, subs)-curve(np.log10(at)-.15, subs))/.3)
         print(f"  {fid:20s} {name:16s} fit rms {err:.3f}  fog {f:.2f}  mid grey +{g:.2f}  slope {slope:.2f}  max {sum(t[0] for t in subs):.2f}")
-        rms = s["rms"] if isinstance(s["rms"], float) else s["rms"][0]
-        out.append({"name": name, **({"ei": ei} if ei else {}), "note": note, "layers": [sublayers(subs, grains(subs, rms, 1.0))]})
+        out.append({"name": name, **({"ei": ei} if ei else {}), "note": note, "layers": [sublayers(subs)]})
     p = {"schema": 1, "id": fid, "name": s["name"], "maker": fid.split("_")[0].capitalize(), "kind": "film", "process": s.get("process", "B&W"),
          "polarity": "negative", "view": "transmission", "iso": s["iso"], "h_mid": None, "balance_illuminant": "D55", "default_print": "ilford_multigrade_iv_rc",
          "layers": layers, "dmin": [round(fog, 4)]*81, "base": {"thickness_um": 125, "index": 1.48}, "developments": out,
-         "coupling": {"matrix": [[round(mtf[1], 4)]], "sigma_um": round(mtf[2], 1)}, "grain": {"uniformity": 0.9, "cloud_um": 1.5}, "quality": "sheet", "sources": sources}
-    save("film", p)
+         "mtf_cycles": crystals.CYCLES, "coupling": {"matrix": [[0.0]], "sigma_um": 12}, "quality": "sheet", "sources": sources}
+    save("film", p); from reference import Material
+    S, hold, spread = crystals.silver_sharpness(Material(fid, 0, "film"), *mtf) if len(mtf) == 2 else (np.atleast_2d(crystals.gauss(mtf[0])), mtf[1], mtf[2])
+    p["layers"][0]["mtf"] = [round(float(v), 4) for v in S[0]]; p["coupling"] = {"matrix": [[round(float(hold), 4)]], "sigma_um": round(float(spread), 1)}; save("film", p); crystals.silver_film(fid, fid in THICK, s["rms"] if isinstance(s["rms"], float) else s["rms"][0], s.get("process") == "C-41")
     (ROOT/"sources/digitised").mkdir(exist_ok=True)
     (ROOT/"sources/digitised"/f"{fid}.json").write_text(json.dumps({k: [np.round(a, 4).tolist() for a in v] for k, v in raw.items()}), encoding="utf-8")
 
@@ -114,10 +108,9 @@ def kodak(fid, s):
     devs = [(n, ei, read(s["pdf"], c["page"], i, *c["x"], *c["y"]), note) for n, ei, i, note in s["devs"]]
     sc = [read(s["pdf"], q["page"], i, *q["x"], *q["y"]) for i in q["idx"]]
     lf, lm = read(s["pdf"], m["page"], m["idx"], *m["x"], *m["y"]); f, t = 10**lf, 10**lm/100
-    h, d = devs[0][2]; gamma = float(np.polyfit(*(lambda k: (h[k], d[k]))((d > d.min()+.4) & (d < d.min()+1.2)), 1)[0])
-    x, err = fit_mtf(f, t, gamma); print(f"{fid}: MTF peak {t.max()*100:.0f}% at {f[t.argmax()]:.0f} c/mm -> scatter {x[0]:.1f} um, inhibition {x[1]:.2f}, spread {x[2]:.0f} um, fit rms {err:.3f}")
-    film(fid, s, kodak_sens(sc), devs, x, {"curves": s["doc"]+", vector data", "sensitivity": "mean of the D=0.3 and D=1.0 curves", "grain": f"published diffuse rms granularity {s['rms']*1000:.0f}",
-         "scatter, interaction": "fitted to the published MTF curve", "halation": "starting estimate"}, {"sens03": sc[0], "sens10": sc[1], "mtf": (f, t), **{n: v for n, _, v, _ in devs}})
+    k = f <= 81
+    film(fid, s, kodak_sens(sc), devs, (f[k], t[k]), {"curves": s["doc"]+", vector data", "sensitivity": "mean of the D=0.3 and D=1.0 curves", "grain": f"published diffuse rms granularity {s['rms']*1000:.0f}",
+         "scatter, interaction": "fitted to the published MTF curve"}, {"sens03": sc[0], "sens10": sc[1], "mtf": (f, t), **{n: v for n, _, v, _ in devs}})
 
 def ilford(fid, s):
     if "curve" in s:
@@ -130,7 +123,7 @@ def ilford(fid, s):
         hh, dd = read(s["pdf"], pg, i, xa, xb, ya, yb); devs.append((n, ei, (hh+shift, dd), note))
     sp = read(s["pdf"], *s["sens"]); s["shoulder"] = d[-1]-np.interp(h[-1]-0.2, h, d) < 0.05
     film(fid, s, wedge_sens(*sp), devs, (4.0, 0.10, 12.0), {"curves": "Ilford technical information sheet, "+s.get("iso_note", "vector data")+"; exposure axis placed with the ISO speed point",
-         "sensitivity": "wedge spectrogram at 2850 K, light source divided out", "grain": "estimated: "+s["rms"][1], "scatter, interaction, halation": "starting estimates"},
+         "sensitivity": "wedge spectrogram at 2850 K, light source divided out", "grain": "estimated: "+s["rms"][1], "scatter, interaction": "starting estimates"},
          {"wedge": sp, **{n: v for n, _, v, _ in devs}})
 
 def paper():
@@ -181,4 +174,6 @@ def paper():
 if __name__ == "__main__":
     for i, s in KODAK.items(): kodak(i, s)
     for i, s in ILFORD.items(): ilford(i, s)
+    from chemistry import write_baths
+    write_baths()
     paper()

@@ -3,7 +3,11 @@
 
 pub mod bake;
 pub mod blur;
+pub mod chemistry;
+pub mod crystals;
 pub mod export;
+pub mod halo;
+pub mod microscope;
 pub mod photo;
 pub mod profile;
 pub mod render;
@@ -12,4 +16,6 @@ pub mod upsample;
 
 pub use photo::Photo;
 pub use profile::{Library, Profile};
+pub use chemistry::{Agitation, Lab};
+pub use crystals::Crystals;
 pub use render::{Filter, Params, PrintLight, Renderer, View};

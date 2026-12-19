@@ -3,7 +3,7 @@ Changes made to the spektrafilm profiles for Silverfox
 
 Derived from spektrafilm by Andrea Volpato
 https://github.com/andreavolpato/spektrafilm
-Licensed CC BY-SA 4.0 (SPEKTRAFILM_LICENSE.txt). Modified for Silverfox, 2026-12-16.
+Licensed CC BY-SA 4.0 (SPEKTRAFILM_LICENSE.txt). Modified for Silverfox, 2026-12-16 and 2026-12-20.
 
 This covers every profile whose "sources" entry names spektrafilm.
 
@@ -11,5 +11,12 @@ This covers every profile whose "sources" entry names spektrafilm.
 - Reversal films: curves stored as development (maximum dye minus dye) instead of dye.
 - Missing ends of the dye spectra filled: Vision3 250D's shape for negative films, the last value elsewhere.
 - Portra 800's two push profiles merged into it as extra developments.
-- Added as starting estimates: layer interaction, light scatter, halation, grain, film base.
+- Light sensitivity of nine Kodak films, dyes of Vision3 50D, 200T, 500T and E100, and density curves of nine Kodak films replaced by readings of the sheets' own vector charts. Portra 400's sensitivity had been about 5 nm off.
+- Vision3 250D's and Verita 200D's dyes changed by the mean change of the three Vision3 films above.
+- Curves refitted as crystal sizes (sublayers with a diameter and a count) by filmprof/crystals.py; the curves themselves move by less than 0.02.
+- Added from published measurements: grain, sharpness, layer interaction of negative films, developers with times and temperatures. Each profile's "sources" entry names the sheet or patent.
+- Added by calculation: halation.
+- Added as starting estimates: layer interaction of slide films, film base.
+- 2383 and 2393: grey card printed at Kodak's laboratory aim density.
 - vision3_500t_no_remjet: a new variant of Vision3 500T with estimated halation and contrast.
+- vision3_500t_blue_glow: an imaginary variant of that film with its halation reversed, so lights glow blue.

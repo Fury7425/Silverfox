@@ -1,8 +1,11 @@
 //! The per-image pipeline (4.2 to 4.8) with caches, so a slider only re-runs what it affects (8).
 
 use crate::{
-    bake::{self, Finish, Look, Material, Printer, STOP, Space},
+    bake::{Clouds, Finish, Look, Material, Printer, STOP, Space},
     blur::gaussian,
+    chemistry::Lab,
+    crystals::{self, Crystals, Emulsion, Latent},
+    halo,
     profile::{Library, Polarity, Profile},
     spectra::{MID, N, Spec, nm, planck},
     upsample,
@@ -75,8 +78,8 @@ pub enum PrintLight {
 pub struct Params {
     pub film: String,
     pub development: usize,
-    /// Approximate push (+) or pull (-) in stops, for films without measured curves.
-    pub push: f64,
+    /// Developer, time, temperature and agitation. Unless left as published, it replaces `development`.
+    pub lab: Lab,
     pub ev: f64,
     /// Extra stops given to highlights the digital camera has flattened.
     pub recover: f64,
@@ -108,7 +111,7 @@ impl Default for Params {
         Params {
             film: String::new(),
             development: 0,
-            push: 0.0,
+            lab: Lab::default(),
             ev: 0.0,
             recover: 0.0,
             frame_mm: 36.0,
@@ -157,10 +160,33 @@ pub struct Frame {
     pub rgb: Vec<[f32; 3]>,
 }
 
-struct Baked {
-    film: Material,
+pub(crate) struct Baked {
+    pub film: Material,
     table: Vec<[f32; 3]>,
-    finish: Finish,
+    pub finish: Finish,
+    /// Only for developing crystal by crystal.
+    pub clouds: Option<Clouds>,
+}
+
+/// A film exposed and ready to be developed crystal by crystal.
+pub(crate) struct Bench {
+    pub baked: Baked,
+    /// Effective log exposure of every layer, on the photo's grid.
+    pub layers: Vec<Vec<f32>>,
+}
+
+pub(crate) fn bench<'a>(lib: &'a Library, view: View, p: &Params, space: Space) -> Result<(&'a Profile, Bench), String> {
+    if view.w == 0 || view.h == 0 || view.rgb.len() != view.w * view.h {
+        return Err("empty picture".into());
+    }
+    let film = lib.films.iter().find(|f| f.id == p.film).ok_or_else(|| format!("unknown film {:?}", p.film))?;
+    let px = view.px_um_per_mm * p.frame_mm;
+    let light = if p.print_light == PrintLight::Camera && !p.neutral_light { view.light } else { [1.0; 3] };
+    let baked = bake(lib, film, p, light, space, true)?;
+    // The dye clouds of single crystals will blur the picture later. Leave that part of the film's blur to them.
+    let e = expose(film, &baked, view, p, px, &crystals::cloud(&baked.film, film));
+    let layers = latent(film, &baked.film, &e, view, p, px);
+    Ok((film, Bench { baked, layers }))
 }
 
 #[derive(Default)]
@@ -187,17 +213,17 @@ impl Renderer {
         let light = if p.print_light == PrintLight::Camera && !p.neutral_light { view.light } else { [1.0; 3] };
         let key = format!("{p:?}{space:?}{light:?}");
         if self.baked.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.baked = Some((key, bake(lib, film, p, light, space)?));
+            self.baked = Some((key, bake(lib, film, p, light, space, false)?));
         }
         let b = &self.baked.as_ref().unwrap().1;
 
         let key = format!("{} {} {px} {:?} {} {} {} {:?}", view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light);
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
-            self.exposure = Some((key.clone(), expose(film, b, view, p, px)));
+            self.exposure = Some((key.clone(), expose(film, b, view, p, px, &[])));
         }
 
-        let key = format!("{key} {} {} {} {} {} {}", p.development, p.push, p.ev, p.grain, p.interaction, p.seed);
+        let key = format!("{key} {} {:?} {} {} {} {}", p.development, p.lab, p.ev, p.grain, p.interaction, p.seed);
         if self.dyes.as_ref().is_none_or(|(k, _)| *k != key) {
             self.dyes = None;
             let e = &self.exposure.as_ref().unwrap().1;
@@ -209,6 +235,44 @@ impl Renderer {
         let rgb = (0..view.w * view.h).into_par_iter().map(|i| b.finish.at(std::array::from_fn(|k| if k < n { a[k][i] } else { 0.0 }))).collect();
         Ok(Frame { w: view.w, h: view.h, rgb })
     }
+}
+
+/// Develop every crystal of the film and print through the dye clouds. Slow: minutes for a whole frame. The user's grain strength does not apply.
+/// Returns the picture and the number of crystals in it. `progress` gets the finished share.
+pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &Crystals, progress: &dyn Fn(f64)) -> Result<(Frame, f64), String> {
+    if !(0.1..=20.0).contains(&c.cell_um) || !(0.1..=1000.0).contains(&c.pixel_um) {
+        return Err("cells must be 0.1 to 20 um, output pixels 0.1 to 1000 um".into());
+    }
+    let px = view.px_um_per_mm * p.frame_mm;
+    let (film, Bench { baked: b, layers }) = bench(lib, view, p, space)?;
+    let clouds = b.clouds.as_ref().ok_or("no light table")?;
+    let emulsion = Emulsion::new(&b.film, film, c.cell_um);
+
+    let step = (c.pixel_um / c.cell_um).round().max(1.0) as usize;
+    let pixel = step as f64 * c.cell_um;
+    let whole = [0.0, 0.0, view.w as f64 * px, view.h as f64 * px];
+    let [x, y, w, h] = c.area_mm.map_or(whole, |a| a.map(|v| v * 1000.0));
+    if x < 0.0 || y < 0.0 || x + w > whole[2] + 1.0 || y + h > whole[3] + 1.0 {
+        return Err(format!("the area must lie within {:.1} x {:.1} mm", whole[2] / 1000.0, whole[3] / 1000.0));
+    }
+    let (nx, ny) = ((w / pixel + 1e-6) as usize, (h / pixel + 1e-6) as usize);
+    if nx == 0 || ny == 0 || nx * ny > 400_000_000 {
+        return Err(format!("{nx} x {ny} pixels: choose another output pixel size"));
+    }
+    let cells = |um: f64| (um / c.cell_um).round() as i64;
+    let rgb = crystals::picture(
+        &emulsion,
+        &Latent { layers: &layers, w: view.w, h: view.h, px },
+        clouds,
+        &b.finish,
+        (nx, ny),
+        step,
+        (cells(x), cells(y)),
+        (cells(view.x0 as f64 * px), cells(view.y0 as f64 * px)),
+        p.seed as u64,
+        progress,
+    );
+    Ok((Frame { w: nx, h: ny, rgb }, emulsion.count(nx as f64 * ny as f64 * pixel * pixel)))
 }
 
 /// The print material a film ends up on, or None for a slide.
@@ -225,14 +289,18 @@ pub fn print_for<'a>(lib: &'a Library, film: &Profile, p: &Params) -> Result<Opt
         .ok_or_else(|| format!("no print material for {}", film.name))
 }
 
-fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space) -> Result<Baked, String> {
-    let m = Material::new(film, p.development.min(film.developments.len() - 1), p.push, p.interaction)?;
+fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space, separate: bool) -> Result<Baked, String> {
+    let m = if p.lab.by_the_book() {
+        Material::new(film, p.development.min(film.developments.len() - 1), p.interaction)?
+    } else {
+        Material::developed(film, &p.lab, p.interaction)?
+    };
     let table = m.exposure_table(p.filter);
     let look = Look { glare: p.glare, black: p.black, space };
-    let finish = match print_for(lib, film, p)? {
-        None => Finish::slide(&m, look),
+    let (finish, clouds) = match print_for(lib, film, p)? {
+        None => (Finish::slide(&m, look), separate.then(|| Clouds::new(&m, None, look))),
         Some(q) => {
-            let paper = Material::new(q, p.grade.min(q.developments.len() - 1), 0.0, 0.0)?;
+            let paper = Material::new(q, p.grade.min(q.developments.len() - 1), 0.0)?;
             // More yellow or magenta light filtering makes a negative print less yellow or magenta.
             let pr = Printer::new(&m, paper, -p.yellow, -p.magenta, p.glare);
             // The card is photographed without the camera filter, so the filter's effect stays in the picture.
@@ -240,15 +308,16 @@ fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space
             let card = |ev: f64| {
                 if p.print_light == PrintLight::Film { m.develop([m.h0 + STOP * ev; 3]) } else { m.grey_card(&plain, light, ev) }
             };
-            let s = pr.balance(&m, card(0.0), card(if p.auto_print { p.ev - p.push } else { 0.0 }));
-            Finish::print(&m, pr, s.map(|v| v - STOP * p.brightness), look)
+            let s = pr.balance(&m, card(0.0), card(if p.auto_print { p.ev } else { 0.0 }));
+            let clouds = separate.then(|| Clouds::new(&m, Some(&pr), look));
+            (Finish::print(&m, pr, s.map(|v| v - STOP * p.brightness), look), clouds)
         }
     };
-    Ok(Baked { film: m, table, finish })
+    Ok(Baked { film: m, table, finish, clouds })
 }
 
-/// Light on each emulsion layer, spread by scatter and halation (4.2, 4.3).
-fn expose(film: &Profile, b: &Baked, v: View, p: &Params, px: f64) -> Vec<Vec<f32>> {
+/// Light on each emulsion layer, spread by scatter and halation (4.2, 4.3). `cloud`: blur in um to leave out, per layer.
+fn expose(film: &Profile, b: &Baked, v: View, p: &Params, px: f64, cloud: &[f64]) -> Vec<Vec<f32>> {
     let boost = (2f32).powf(p.recover as f32) - 1.0;
     let light = if p.neutral_light { v.light } else { [1.0; 3] };
     let all: Vec<[f32; 3]> = v
@@ -261,32 +330,49 @@ fn expose(film: &Profile, b: &Baked, v: View, p: &Params, px: f64) -> Vec<Vec<f3
             upsample::lookup(&b.table, c.map(|x| x * g))
         })
         .collect();
-    let ring = film.base.map(|s| bake::halation_kernel(s.thickness_um, s.index));
     (0..b.film.n)
         .map(|i| {
             let l = &film.layers[i];
-            let mut e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
-            if let Some(s) = l.scatter.filter(|s| s.sigma_um / px >= 0.3 && s.amount > 0.0) {
-                let mut k = e.clone();
-                gaussian(&mut k, v.w, v.h, s.sigma_um / px);
-                let a = s.amount as f32;
-                e.par_iter_mut().zip(&k).for_each(|(e, k)| *e += a * (k - *e));
-            }
-            let q = l.halation * p.halation;
-            if let Some(ring) = ring.filter(|_| q > 0.0) {
-                // Dividing by 1 + q keeps uniform areas unchanged: the published curves already contain halation.
-                let mut sum: Vec<f32> = e.clone();
-                for (w, sigma) in ring.into_iter().filter(|(w, _)| *w > 1e-6) {
-                    let mut k = e.clone();
-                    gaussian(&mut k, v.w, v.h, sigma / px);
-                    let f = (q * w) as f32;
-                    sum.par_iter_mut().zip(&k).for_each(|(s, k)| *s += f * k);
-                }
-                let f = 1.0 / (1.0 + q as f32);
-                sum.par_iter_mut().for_each(|s| *s *= f);
-                e = sum;
-            }
-            e
+            let e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
+            let Some(base) = &film.base else { return e };
+            let optics = halo::Optics {
+                base,
+                density: l.back_density,
+                halation: Some(l.halation * p.halation),
+                cycles: &film.mtf_cycles,
+                mtf: &l.mtf,
+                cloud_um: cloud.get(i).copied().unwrap_or(0.0),
+            };
+            halo::spread(&e, v.w, v.h, px, &optics)
+        })
+        .collect()
+}
+
+/// Layer interaction (4.4): the log exposure at which each layer effectively develops.
+fn latent(film: &Profile, m: &Material, e: &[Vec<f32>], v: View, p: &Params, px: f64) -> Vec<Vec<f32>> {
+    let off = (m.h0 + STOP * p.ev - MID.log10()) as f32;
+    let log = |e: f32| e.max(1e-6).log10() + off;
+    let couple = m.m.iter().flatten().any(|v| *v != 0.0);
+    let inhibitor: Vec<Vec<f32>> = if couple {
+        (0..m.n)
+            .map(|j| {
+                let mut d: Vec<f32> = e[j].par_iter().map(|e| m.p[j].at(log(*e))).collect();
+                let spread = film.coupling.spread as f32;
+                let here = if spread < 1.0 { d.clone() } else { Vec::new() };
+                gaussian(&mut d, v.w, v.h, film.coupling.sigma_um / px);
+                // Part of the interaction acts on the spot, the rest reaches as far as the inhibitor wanders.
+                d.iter_mut().zip(&here).for_each(|(d, h)| *d = spread * *d + (1.0 - spread) * h);
+                d
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (0..m.n)
+        .map(|i| {
+            let w: [f32; 3] = std::array::from_fn(|j| m.m[i][j] as f32);
+            let held = |k: usize| inhibitor.iter().zip(w).map(|(d, w)| w * d[k]).sum::<f32>();
+            e[i].par_iter().enumerate().map(|(k, e)| m.eff[i].at(log(*e) - held(k))).collect()
         })
         .collect()
 }
@@ -294,23 +380,11 @@ fn expose(film: &Profile, b: &Baked, v: View, p: &Params, px: f64) -> Vec<Vec<f3
 /// Development with layer interaction and grain (4.4, 4.5). Returns dye amounts.
 fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f64) -> Vec<Vec<f32>> {
     let m = &b.film;
-    let off = (m.h0 + STOP * (p.ev - p.push) - MID.log10()) as f32;
-    let log = |e: f32| e.max(1e-6).log10() + off;
-    let couple = m.m.iter().flatten().any(|v| *v != 0.0);
-    let inhibitor: Vec<Vec<f32>> = if couple {
-        (0..m.n)
-            .map(|j| {
-                let mut d: Vec<f32> = e[j].par_iter().map(|e| m.p[j].at(log(*e))).collect();
-                gaussian(&mut d, v.w, v.h, film.coupling.sigma_um / px);
-                d
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     let cloud = film.grain.map_or(0.0, |g| g.cloud_um) / px;
-    (0..m.n)
-        .map(|i| {
+    latent(film, m, e, v, p, px)
+        .into_iter()
+        .enumerate()
+        .map(|(i, h)| {
             let grain = p.grain > 0.0 && film.grain.is_some();
             let noise = if grain {
                 let mut z: Vec<f32> =
@@ -320,16 +394,14 @@ fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f
             } else {
                 Vec::new()
             };
-            // ponytail: normal approximation of the crystal counts; below about 20 crystals per pixel (pitch under 2.5 um) draw real counts.
+            // ponytail: normal approximation of the crystal counts, good above about 20 crystals per pixel. render_crystals() draws real counts.
             let amp = (p.grain / px) as f32;
-            let w: [f32; 3] = std::array::from_fn(|j| m.m[i][j] as f32);
-            e[i].par_iter()
+            h.par_iter()
                 .enumerate()
-                .map(|(k, e)| {
-                    let red = log(*e) - inhibitor.iter().zip(w).map(|(d, w)| w * d[k]).sum::<f32>();
-                    let mut d = m.g[i].at(red);
+                .map(|(k, h)| {
+                    let mut d = m.p[i].at(*h);
                     if grain {
-                        d += amp * m.grain[i].at(red).max(0.0).sqrt() * noise[k];
+                        d += amp * m.grain[i].at(*h).max(0.0).sqrt() * noise[k];
                     }
                     m.dye_amount(i, d)
                 })

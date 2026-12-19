@@ -16,17 +16,16 @@
    "name": "silver image",
    "log_sensitivity": [-0.309, -0.246, -0.217, -0.204, -0.172, -0.118, -0.053, -0.017, -0.005, -0.002, 0.0, 0.0, -0.022, -0.091, -0.157, -0.183, -0.183, -0.177, -0.186, -0.228, -0.312, -0.395, -0.451, -0.487, -0.507, -0.51, -0.487, -0.457, -0.434, -0.437, -0.461, -0.483, -0.501, -0.509, -0.507, -0.505, -0.51, -0.517, -0.525, -0.53, -0.535, -0.542, -0.533, -0.538, -0.567, -0.625, -0.7, -0.808, -0.82, -0.818, -0.832, -0.891, -1.023, -1.268, -1.572, -1.886, -2.2, -2.515, -2.829, -3.143, -3.457, -3.771, -4.085, -4.4, -4.714, -5.028, -5.342, -5.656, -5.97, -6.285, -6.599, -6.913, -7.227, -7.541, -7.855, -8.17, -8.484, -8.798, -9.0, -9.0, -9.0],
    "dye": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-   "scatter": {
-    "amount": 1.0,
-    "sigma_um": 4.0
-   },
-   "halation": 0.02
+   "mtf": [0.998, 0.9968, 0.995, 0.9921, 0.9887, 0.9824, 0.9747, 0.9625, 0.948, 0.9269, 0.9027, 0.87, 0.8337, 0.7807, 0.7237, 0.6641, 0.6033, 0.5275, 0.454, 0.3847, 0.3208, 0.2633, 0.2128, 0.1692, 0.1325],
+   "halation": 0.03293,
+   "back_density": 0.23
   }
  ],
  "dmin": [0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629, 0.0629],
  "base": {
   "thickness_um": 125,
-  "index": 1.48
+  "index": 1.48,
+  "backing": "air"
  },
  "developments": [
   {
@@ -36,43 +35,161 @@
     {
      "sublayers": [
       {
-       "amount": 0.2182,
-       "center": -1.6378,
+       "amount": 0.0085,
+       "center": -1.8885,
        "width": 0.3136,
-       "grains_per_um2": 1.999
+       "grains_per_um2": 0.0381,
+       "diameter_um": 0.799
       },
       {
-       "amount": 0.4768,
-       "center": -1.0401,
-       "width": 0.4545,
-       "grains_per_um2": 3.998
+       "amount": 0.2484,
+       "center": -1.6464,
+       "width": 0.3136,
+       "grains_per_um2": 1.8441,
+       "diameter_um": 0.621
       },
       {
-       "amount": 1.5032,
-       "center": 0.0288,
-       "width": 0.71,
-       "grains_per_um2": 7.996
+       "amount": 0.0976,
+       "center": -1.3944,
+       "width": 0.3136,
+       "grains_per_um2": 1.1998,
+       "diameter_um": 0.483
+      },
+      {
+       "amount": 0.1918,
+       "center": -1.147,
+       "width": 0.3136,
+       "grains_per_um2": 3.9026,
+       "diameter_um": 0.375
+      },
+      {
+       "amount": 0.2327,
+       "center": -0.8902,
+       "width": 0.3136,
+       "grains_per_um2": 7.8366,
+       "diameter_um": 0.292
+      },
+      {
+       "amount": 0.1381,
+       "center": -0.6345,
+       "width": 0.3136,
+       "grains_per_um2": 7.7,
+       "diameter_um": 0.227
+      },
+      {
+       "amount": 0.3923,
+       "center": -0.3663,
+       "width": 0.3136,
+       "grains_per_um2": 28.1078,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.4605,
+       "center": 0.1526,
+       "width": 0.3136,
+       "grains_per_um2": 32.993,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.1422,
+       "center": 0.4278,
+       "width": 0.3136,
+       "grains_per_um2": 10.1912,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2675,
+       "center": 0.9048,
+       "width": 0.3136,
+       "grains_per_um2": 19.162,
+       "diameter_um": 0.2
       }
-     ]
+     ],
+     "fog": 0.02,
+     "exhaustion": 0.0
     }
    ]
   }
  ],
+ "mtf_cycles": [2.5, 3.2, 4, 5, 6, 7.5, 9, 11, 13, 15.5, 18, 21, 24, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80],
  "coupling": {
   "matrix": [
    [0.1]
   ],
   "sigma_um": 12.0
  },
- "grain": {
-  "uniformity": 0.9,
-  "cloud_um": 1.5
- },
  "quality": "sheet",
  "sources": {
   "curves": "Ilford technical information sheet, vector data; exposure axis placed with the ISO speed point",
   "sensitivity": "wedge spectrogram at 2850 K, light source divided out",
   "grain": "estimated: Tri-X's 17 scaled by speed",
-  "scatter, interaction, halation": "starting estimates"
- }
+  "scatter, interaction": "starting estimates",
+  "halation": "calculated from the crystals' light absorption and a base tint of 0.23, read from the film's minimum density",
+  "crystals": "inferred: thick crystals, sizes from the published curve at 6 photons per crystal, counts from the grain"
+ },
+ "grain": {
+  "cloud_um": 1.5
+ },
+ "baths": [
+  {
+   "name": "ID-11",
+   "minutes": 6.5,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "D-76",
+   "minutes": 6.5,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "DD-X",
+   "minutes": 8,
+   "celsius": 20.0,
+   "energy": 60,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "XTOL",
+   "minutes": 6.75,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "T-MAX",
+   "minutes": 4,
+   "celsius": 20.0,
+   "energy": 46,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  }
+ ]
 }

@@ -16,17 +16,16 @@
    "name": "silver image",
    "log_sensitivity": [-0.072, -0.044, -0.02, -0.001, 0.0, -0.009, -0.024, -0.043, -0.064, -0.087, -0.11, -0.132, -0.155, -0.18, -0.206, -0.232, -0.259, -0.287, -0.316, -0.346, -0.375, -0.406, -0.441, -0.476, -0.505, -0.526, -0.54, -0.546, -0.549, -0.548, -0.548, -0.546, -0.544, -0.542, -0.541, -0.539, -0.541, -0.548, -0.558, -0.572, -0.59, -0.614, -0.65, -0.683, -0.705, -0.723, -0.735, -0.739, -0.737, -0.743, -0.773, -0.93, -1.158, -1.368, -1.557, -1.716, -1.882, -2.047, -2.213, -2.379, -2.545, -2.711, -2.877, -3.043, -3.209, -3.375, -3.54, -3.706, -3.872, -4.038, -4.204, -4.37, -4.536, -4.702, -4.867, -5.033, -5.199, -5.365, -5.531, -5.697, -5.863],
    "dye": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-   "scatter": {
-    "amount": 1.0,
-    "sigma_um": 4.0
-   },
-   "halation": 0.02
+   "mtf": [0.998, 0.9968, 0.995, 0.9921, 0.9887, 0.9824, 0.9747, 0.9625, 0.948, 0.9269, 0.9027, 0.87, 0.8337, 0.7807, 0.7237, 0.6641, 0.6033, 0.5275, 0.454, 0.3847, 0.3208, 0.2633, 0.2128, 0.1692, 0.1325],
+   "halation": 0.03485,
+   "back_density": 0.23
   }
  ],
  "dmin": [0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728, 0.1728],
  "base": {
   "thickness_um": 125,
-  "index": 1.48
+  "index": 1.48,
+  "backing": "air"
  },
  "developments": [
   {
@@ -36,43 +35,203 @@
     {
      "sublayers": [
       {
-       "amount": 0.5863,
-       "center": -2.1796,
-       "width": 0.5002,
-       "grains_per_um2": 0.249
+       "amount": 0.0166,
+       "center": -3.1359,
+       "width": 0.3136,
+       "grains_per_um2": 0.0034,
+       "diameter_um": 3.625
       },
       {
-       "amount": 0.7052,
-       "center": -1.2146,
-       "width": 0.6542,
-       "grains_per_um2": 0.498
+       "amount": 0.1023,
+       "center": -2.6889,
+       "width": 0.3136,
+       "grains_per_um2": 0.057,
+       "diameter_um": 2.19
       },
       {
-       "amount": 1.3512,
-       "center": 0.3126,
-       "width": 0.9003,
-       "grains_per_um2": 0.996
+       "amount": 0.0719,
+       "center": -2.4553,
+       "width": 0.3136,
+       "grains_per_um2": 0.0662,
+       "diameter_um": 1.702
+      },
+      {
+       "amount": 0.2362,
+       "center": -2.213,
+       "width": 0.3136,
+       "grains_per_um2": 0.3602,
+       "diameter_um": 1.323
+      },
+      {
+       "amount": 0.1128,
+       "center": -1.9658,
+       "width": 0.3136,
+       "grains_per_um2": 0.2848,
+       "diameter_um": 1.028
+      },
+      {
+       "amount": 0.2452,
+       "center": -1.7195,
+       "width": 0.3136,
+       "grains_per_um2": 1.0244,
+       "diameter_um": 0.799
+      },
+      {
+       "amount": 0.0595,
+       "center": -1.4758,
+       "width": 0.3136,
+       "grains_per_um2": 0.4116,
+       "diameter_um": 0.621
+      },
+      {
+       "amount": 0.2576,
+       "center": -1.2326,
+       "width": 0.3136,
+       "grains_per_um2": 2.949,
+       "diameter_um": 0.483
+      },
+      {
+       "amount": 0.0524,
+       "center": -0.9887,
+       "width": 0.3136,
+       "grains_per_um2": 0.9922,
+       "diameter_um": 0.375
+      },
+      {
+       "amount": 0.2639,
+       "center": -0.7453,
+       "width": 0.3136,
+       "grains_per_um2": 8.2764,
+       "diameter_um": 0.292
+      },
+      {
+       "amount": 0.0529,
+       "center": -0.5018,
+       "width": 0.3136,
+       "grains_per_um2": 2.7438,
+       "diameter_um": 0.227
+      },
+      {
+       "amount": 0.2343,
+       "center": -0.2585,
+       "width": 0.3136,
+       "grains_per_um2": 15.6343,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.1102,
+       "center": -0.0162,
+       "width": 0.3136,
+       "grains_per_um2": 7.3564,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.1574,
+       "center": 0.229,
+       "width": 0.3136,
+       "grains_per_um2": 10.5059,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2241,
+       "center": 0.4731,
+       "width": 0.3136,
+       "grains_per_um2": 14.9557,
+       "diameter_um": 0.2
+      },
+      {
+       "amount": 0.2794,
+       "center": 0.9554,
+       "width": 0.3136,
+       "grains_per_um2": 18.6473,
+       "diameter_um": 0.2
       }
-     ]
+     ],
+     "fog": 0.02,
+     "exhaustion": 0.217
     }
    ]
   }
  ],
+ "mtf_cycles": [2.5, 3.2, 4, 5, 6, 7.5, 9, 11, 13, 15.5, 18, 21, 24, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80],
  "coupling": {
   "matrix": [
    [0.1]
   ],
   "sigma_um": 12.0
  },
- "grain": {
-  "uniformity": 0.9,
-  "cloud_um": 1.5
- },
  "quality": "sheet",
  "sources": {
   "curves": "Ilford technical information sheet, vector data; exposure axis placed with the ISO speed point",
   "sensitivity": "wedge spectrogram at 2850 K, light source divided out",
   "grain": "estimated: Tri-X 400's value",
-  "scatter, interaction, halation": "starting estimates"
- }
+  "scatter, interaction": "starting estimates",
+  "halation": "calculated from the crystals' light absorption and a base tint of 0.23, read from the film's minimum density",
+  "crystals": "inferred: thick crystals, sizes from the published curve at 6 photons per crystal, counts from the grain"
+ },
+ "grain": {
+  "cloud_um": 1.5
+ },
+ "baths": [
+  {
+   "name": "ID-11",
+   "minutes": 7.5,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "D-76",
+   "minutes": 7.5,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "DD-X",
+   "minutes": 9,
+   "celsius": 20.0,
+   "energy": 60,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "XTOL",
+   "minutes": 8,
+   "celsius": 20.0,
+   "energy": 68,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  },
+  {
+   "name": "T-MAX",
+   "minutes": 6.5,
+   "celsius": 20.0,
+   "energy": 46,
+   "fog_energy": 0,
+   "order": 1.5,
+   "life": 2.8,
+   "lag": 0.5,
+   "fog": 0.02,
+   "source": "time from the sheet; law typical of the three Kodak films that could be measured"
+  }
+ ]
 }

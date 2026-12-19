@@ -70,28 +70,58 @@ def lookup_a(tab, rgb):
 
 # ---- materials
 class Material:
-    def __init__(s, pid, dev=0, kind=None):
+    def __init__(s, pid, dev=0, kind=None, chem=None):
+        """chem: how the film was developed, as keyword arguments of chemistry.process()."""
         f = next(p for p in (ROOT/"profiles"/k/f"{pid}.json" for k in (kind and [kind] or ["film", "print"])) if p.exists()); s.p = p = json.loads(f.read_text("utf-8"))
         s.S = np.array([10.0**np.array(l["log_sensitivity"]) for l in p["layers"]]); s.d = np.array([l["dye"] for l in p["layers"]]); s.dmin = np.array(p["dmin"])
         d = next((v for v in p["developments"] if v["name"] == dev), None) if isinstance(dev, str) else p["developments"][dev]
+        if chem: from chemistry import process; d = process(p, **chem)
         s.sub = [np.array([[q["amount"], q["center"], q["width"], q.get("grains_per_um2", 1)] for q in l["sublayers"]]) for l in d["layers"]]
+        s.c = [max(l.get("exhaustion", 0), 1e-3) for l in d["layers"]]; s.fog = [l.get("fog", 0) for l in d["layers"]]; s.trim = [l.get("grain_trim") for l in d["layers"]]; s.spread = p["coupling"].get("spread", 1.0)
         s.n = len(s.sub); s.rev = p["polarity"] == "reversal"; s.amax = np.array([q[:, 0].sum() for q in s.sub]); s.M = np.array(p["coupling"]["matrix"])
         iso = d.get("ei") or p.get("iso"); s.h0 = np.log10(p["h_mid"] if p["h_mid"] else 10/iso); s.bal = ILL[p["balance_illuminant"]]
         s.hh = np.arange(-6, 5.001, .01)+s.h0; s.P = np.stack([s.dev(i, s.hh).sum(-1) for i in range(s.n)], 1)
+        if chem: s.M = s.M*min(1, .9/max((np.gradient(s.P, s.hh, axis=0)@s.M.T).max(), 1e-9))      # overdeveloped film can ask for more layer interaction than the curves allow
     def dev(s, i, h): q = s.sub[i]; return q[:, 0]*ndtr((np.asarray(h)[..., None]-q[:, 1])/q[:, 2])
+    def grain_var(s, i, f, h):
+        """Dye variance times area (um2) at log exposures h, where light has developed the shares f of each sublayer. The physics is in filmprof/crystals.py, noise().
+        Films whose grain is published at every exposure carry a factor that brings the formula onto the published curve."""
+        q, c = s.sub[i], s.c[i]; f = 1-f if s.rev else f               # slide film: the dye comes from the crystals the light left alone
+        k = -np.expm1(-c); base = -np.expm1(-c*s.fog[i])/k; left = 1-(base+(1-base)*f)*k
+        v = ((q[:, 0]/(1-base)*c/k*left)**2*(-np.log(left)/c)/q[:, 3]).sum(-1); return v*np.interp(np.asarray(h)-s.h0, np.linspace(-3, 3, 61), s.trim[i]) if s.trim[i] else v
     def neutral(s, h): return np.stack([np.interp(h[..., i], s.hh, s.P[:, i]) for i in range(s.n)], -1)
     def dye(s, p): return s.amax-p if s.rev else p
     def density(s, a): return s.dmin+a@s.d
 
 def mirror_blur(a, sig): return a if sig < .3 else gaussian_filter(a, sig, mode="reflect", truncate=5)
-def halation_kernel(t, n):
-    """Spec 4.3 ring kernel as three non-negative Gaussians, fitted on enclosed energy. Returns [(weight, sigma um)]."""
-    from scipy.optimize import nnls
-    x = np.linspace(0, 12, 4801)[1:]; th = np.arctan(x); s1 = n*np.sin(th)
-    c1, c2 = np.cos(th), np.sqrt(np.maximum(0, 1-s1**2)); rs, rp = ((n*c1-c2)/(n*c1+c2))**2, ((c1-n*c2)/(c1+n*c2))**2
-    R = np.where(s1 >= 1, 1, (rs+rp)/2); e = np.cumsum(R*(1+x*x)**-2*x); e /= e[-1]
-    sg = np.array([.45, .9, 2.0]); G = 1-np.exp(-x[:, None]**2/(2*sg**2)); w, _ = nnls(np.r_[G, 1e3*np.ones((1, 3))], np.r_[e, 1e3])
-    return [(a/w.sum(), g*2*t) for a, g in zip(w, sg)]
+EMULSION, PLATE = .35, .05                # [inferred] diffuse reflection of the undeveloped emulsion seen from the base, and of the camera's black pressure plate
+def back(t, index, density, backing="air"):
+    """Share of light at angle t in the base that returns: Fresnel reflection at the base-air surface, total beyond about 42 degrees, plus a little from the
+    pressure plate behind it, dimmed twice by whatever absorbs between emulsion and base. A rem-jet backing leaves 1 % at any angle."""
+    if backing == "remjet": return np.full_like(t, .01)
+    s = index*np.sin(t); c1, c2 = np.cos(t), np.sqrt(np.maximum(0, 1-s*s)); R = np.where(s >= 1, 1, (((index*c1-c2)/(index*c1+c2))**2+((c1-index*c2)/(c1+index*c2))**2)/2)
+    return (R+(1-R)**2*PLATE/(1-PLATE*R))*10**(-2*density/np.maximum(c1, 1e-6))
+@functools.lru_cache(8)
+def halo_transform(px, shape, thickness, index, backing, density):
+    """Fourier transform of the halo of one point of light: where light returns to after leaving the emulsion in all directions, crossing the base
+    and reflecting, again and again. One bounce at angle t lands 2 x thickness x tan t away, so a bare base gives a dark disc inside a bright ring."""
+    T = 2*thickness; h, w = shape; yy, xx = np.fft.fftfreq(h, 1/h)[:, None]*px, np.fft.fftfreq(w, 1/w)[None]*px; k = 0
+    for a in (-1/3, 0, 1/3):
+        for b in (-1/3, 0, 1/3): x2 = ((yy+a*px)**2+(xx+b*px)**2)/T**2; k = k+back(np.arctan(np.sqrt(x2)), index, density, backing)/(np.pi*T**2*(1+x2)**2)
+    f = np.fft.rfft2(k*px*px/9); f = f/(1-EMULSION*f); return f/f[0, 0].real
+def scatter_transform(px, shape, cycles, mtf, cloud=0.0):
+    """How the emulsion passes each spatial frequency: its measured MTF, continued past the last point at the same rate. cloud: blur (um) added later by dye clouds that are simulated one by one."""
+    h, w = shape; f = np.hypot(np.fft.fftfreq(h, px)[:, None], np.arange(w//2+1)[None]/(w*px))*1000; c, m = np.r_[0, cycles], np.r_[1, mtf]
+    if cloud: m = np.minimum(m/np.exp(-2*np.pi**2*(cloud*1e-3*c)**2), 1)
+    fall = max(np.log(max(m[-4], 1e-6)/max(m[-1], 1e-6))/(c[-1]-c[-4]), 1e-3); return np.where(f <= c[-1], np.interp(f, c, m), m[-1]*np.exp(-fall*(f-c[-1])))
+def halo_light(e, px, base, density, q=None, cycles=None, mtf=None, cloud=0.0):
+    """One layer's light after scatter in the emulsion and halation, total light unchanged. q: halation strength; None gives the halo alone. The picture's edge is mirrored."""
+    from scipy.fft import next_fast_len
+    m = int(min(8*2*base["thickness_um"]/px, 2000)); pad = [(m, next_fast_len(n+2*m)-n-m) for n in e.shape]; E = np.pad(e, pad, mode="symmetric"); H = 1.0
+    if q is None or q: H = halo_transform(px, E.shape, base["thickness_um"], base["index"], base.get("backing", "air"), density)
+    if q is not None: H = (1+q*H)/(1+q)
+    if mtf is not None: H = H*scatter_transform(px, E.shape, cycles, mtf, cloud)
+    return np.maximum(np.fft.irfft2(np.fft.rfft2(E)*H, E.shape)[m:m+e.shape[0], m:m+e.shape[1]], 0)
 
 def expose(F, rgb, light=None, filt=None):
     """Scene RGB to log exposure per layer, without blur. Filters are exposure-compensated."""
@@ -99,22 +129,26 @@ def expose(F, rgb, light=None, filt=None):
     if filt is not None: E = E/np.exp(np.log((F.S@(F.bal*f))/(F.S@F.bal)).mean())
     return np.maximum(E, 1e-6)
 
-def film_dye(F, E, px=None, ev=0.0, grain=1.0, halo=1.0, inter=1.0, seed=1):
-    """Layer exposures (h,w,n) to dye amounts; px = pixel pitch in um, None = no spatial effects."""
+def latent(F, E, px=None, ev=0.0, halo=1.0, inter=1.0, cloud=None):
+    """Layer exposures (h,w,n) to the log exposure each layer effectively develops at: scatter, halation, layer interaction. px = pixel pitch in um, None = no spatial effects."""
     L = F.p["layers"]
     if px:
-        ker = halation_kernel(F.p["base"]["thickness_um"], F.p["base"]["index"]); out = []
-        for i in range(F.n):
-            e = E[..., i]; a = L[i]["scatter"]["amount"]; e = (1-a)*e+a*mirror_blur(e, L[i]["scatter"]["sigma_um"]/px); q = L[i]["halation"]*halo
-            out.append((e+q*sum(w*mirror_blur(e, s/px) for w, s in ker))/(1+q) if q else e)
+        out = [halo_light(E[..., i], px, F.p["base"], L[i].get("back_density", 0), L[i]["halation"]*halo, F.p["mtf_cycles"], L[i]["mtf"], cloud[i] if cloud else 0.0) for i in range(F.n)]
         E = np.stack(out, -1)
     h = np.log10(np.maximum(E, 1e-6)/MID)+F.h0+.30103*ev; p0 = F.neutral(h); M = F.M*inter
-    inh = np.stack([mirror_blur(p0[..., i], F.p["coupling"]["sigma_um"]/px) for i in range(F.n)], -1) if px else p0
-    hp = h-inh@M.T; p = np.zeros_like(hp); rng = np.random.default_rng(seed)
+    inh = np.stack([mirror_blur(p0[..., i], F.p["coupling"]["sigma_um"]/px) for i in range(F.n)], -1) if px else p0; inh = F.spread*inh+(1-F.spread)*p0
+    hp = h-inh@M.T
     for i in range(F.n):
-        x = F.hh-F.P@M[i]; assert (np.diff(x) > 0).all(), "interaction too strong"; hn = np.interp(hp[..., i], x, F.hh); pk = F.dev(i, hn); p[..., i] = pk.sum(-1)
+        x = F.hh-F.P@M[i]; assert (np.diff(x) > 0).all(), "interaction too strong"; hp[..., i] = np.interp(hp[..., i], x, F.hh)
+    return hp
+
+def film_dye(F, E, px=None, ev=0.0, grain=1.0, halo=1.0, inter=1.0, seed=1):
+    """Layer exposures (h,w,n) to dye amounts, with grain from the statistics of the crystals. develop.py places the crystals themselves."""
+    hn = latent(F, E, px, ev, halo, inter); p = np.zeros_like(hn); rng = np.random.default_rng(seed)
+    for i in range(F.n):
+        pk = F.dev(i, hn[..., i]); p[..., i] = pk.sum(-1)
         if px and grain:
-            q = F.sub[i]; u = F.p["grain"]["uniformity"]; f = pk/q[:, 0]; v = (q[:, 0]**2*f*(1-u*f)/(q[:, 3]*px*px)).sum(-1)
+            q = F.sub[i]; v = F.grain_var(i, pk/q[:, 0], hn[..., i])/(px*px)
             z = mirror_blur(rng.standard_normal(v.shape), F.p["grain"]["cloud_um"]/px); p[..., i] = np.clip(p[..., i]+grain*np.sqrt(v)*z, 0, F.amax[i])
     return F.dye(p)
 
@@ -134,15 +168,16 @@ def view(K, a, glare=None):
     """Dye amounts to XYZ relative to the material's own white under D50."""
     g = (.005 if K.p["view"] == "reflection" else 0.0) if glare is None else glare; L = ILL["D50"]
     w = (10.0**-K.dmin*L)@CMF; X = (10.0**-K.density(a)*L)@CMF; return (X/w*(1-g)+g)*WD50
-Y50 = ((50+16)/116)**3
+Y50 = ((50+16)/116)**3                    # a grey card printed at L* 50
+def grey(K): return K.p.get("grey_card", Y50)
 def balance_from(F, K, reference, exposed):
-    """Per-layer log offsets that print the reference grey card as neutral L* 50, then one common offset for the exposed card."""
+    """Per-layer log offsets that print the reference grey card as neutral grey (L* 50, or the print film's laboratory aim density), then one common offset for the exposed card."""
     def common(b):
         lo, hi = -8.0, 8.0
         for _ in range(60):
-            t = (lo+hi)/2; Y = view(K, K.neutral(b+t))[1]; lo, hi = (t, hi) if Y > Y50 else (lo, t)
+            t = (lo+hi)/2; Y = view(K, K.neutral(b+t))[1]; lo, hi = (t, hi) if Y > grey(K) else (lo, t)
         return (lo+hi)/2
-    base = paper_log_exposure(F, K, reference); s = np.full(K.n, common(base)); goal = Y50*WD50
+    base = paper_log_exposure(F, K, reference); s = np.full(K.n, common(base)); goal = grey(K)*WD50
     f = lambda s: lab(view(K, K.neutral(base+s)), WD50)-lab(goal, WD50)
     for _ in range(40 if K.n == 3 else 0):
         r = f(s); J = np.stack([(f(s+1e-3*np.eye(3)[i])-r)/1e-3 for i in range(3)], 1); st = np.linalg.solve(J, r)
@@ -188,12 +223,19 @@ def vectors():
     for f, k, ev in cases:
         F, K = Material(f, 0, "film"), Material(k, 0, "print") if k else None; E = expose(F, rgb); a = film_dye(F, E, None, ev)
         out.append({"film": f, "print": k, "ev": ev, "exposure": E.round(6).tolist(), "dye": a.round(6).tolist(), "screen": output(finish(F, K, a, ev)).round(5).tolist()})
-    ker = [{"base": b, "gaussians": halation_kernel(*b)} for b in ((100, 1.65), (125, 1.48))]
-    (ROOT/"core/tests/reference.json").write_text(json.dumps({"rgb": rgb.tolist(), "cases": out, "halation": ker}), encoding="utf-8")
+    n = 121; dot = np.zeros((n, n)); dot[n//2, n//2] = 1.0; rings = []
+    P = Material("kodak_portra_400", 0, "film").p; own = (P["mtf_cycles"], P["layers"][2]["mtf"])
+    for t, index, backing, density, px, q, sharp, cloud in ((125, 1.48, "air", 0.0, 20.0, None, None, 0.0), (100, 1.65, "air", 0.16, 20.0, None, None, 0.0), (125, 1.48, "remjet", 0.0, 20.0, None, None, 0.0), (125, 1.48, "air", 0.2, 4.0, .13, own, 0.0), (125, 1.48, "air", 0.2, 2.0, 0.0, own, 1.2)):
+        base = {"thickness_um": t, "index": index, "backing": backing}; c, m = sharp or (None, None)
+        rings.append({"base": base, "density": density, "px": px, "n": n, "halation": q, "cycles": c or [], "mtf": m or [], "cloud": cloud, "row": halo_light(dot, px, base, density, q, c, m, cloud)[n//2, n//2:].tolist()})
+    labs = []; h = np.linspace(-2, 2, 17)
+    for f, c in (("kodak_portra_400", {"minutes": 4.2}), ("kodak_vision3_200t", {"celsius": 43.3}), ("kodak_tri_x_400", {"bath": 1, "minutes": 5., "celsius": 24., "agitation": "gentle"}), ("kodak_ektachrome_100", {"minutes": 8.}), ("ilford_hp5_plus", {"bath": 1, "minutes": 12.5, "agitation": "continuous"})):
+        F = Material(f, 0, "film", c); labs.append({"film": f, "bath": 0, "minutes": None, "celsius": None, "agitation": "normal", **c, "h": h.tolist(), "dye": F.dye(F.neutral(np.stack([h+F.h0]*F.n, 1))).round(5).tolist(), "fog": [round(float(v), 5) for v in F.fog], "exhaustion": [round(float(v), 5) for v in F.c]})
+    (ROOT/"core/tests/reference.json").write_text(json.dumps({"rgb": rgb.tolist(), "cases": out, "halation": rings, "lab": labs}), encoding="utf-8")
 
 if __name__ == "__main__":
     from PIL import Image
-    ap = argparse.ArgumentParser(); ap.add_argument("cmd"); ap.add_argument("args", nargs="*"); ap.add_argument("--ev", type=float, default=0); ap.add_argument("--width", type=int, default=1200)
+    ap = argparse.ArgumentParser(); ap.add_argument("cmd"); ap.add_argument("args", nargs="*"); ap.add_argument("--ev", type=float, default=0); ap.add_argument("--width", type=int, default=1200); ap.add_argument("--recover", type=float, default=1, help="stops added to blown-out lights")
     o = ap.parse_args()
     if o.cmd == "vectors": vectors()
-    if o.cmd == "render": Image.fromarray(render(load_photo(o.args[0], o.width), *o.args[2:4], ev=o.ev)).save(o.args[1], quality=93)
+    if o.cmd == "render": Image.fromarray(render(load_photo(o.args[0], o.width, o.recover), *o.args[2:4], ev=o.ev)).save(o.args[1], quality=93)
