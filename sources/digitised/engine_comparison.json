@@ -1,0 +1,262 @@
+{
+ "fotufilm": {
+  "kodak_vision3_500t": {
+   "tones": 1.04,
+   "sensitivity": 3.21,
+   "dyes": 2.8,
+   "sharpness": 6.66
+  },
+  "kodak_vision3_250d": {
+   "sharpness": 5.61
+  },
+  "kodak_portra_400": {
+   "tones": 1.79,
+   "sensitivity": 5.23,
+   "sharpness": 5.68
+  },
+  "kodak_ektar_100": {
+   "tones": 2.58,
+   "sensitivity": 6.93,
+   "sharpness": 10.07
+  },
+  "kodak_gold_200": {
+   "tones": 1.66
+  },
+  "kodak_ultramax_400": {
+   "tones": 1.51,
+   "sensitivity": 1.63
+  },
+  "kodak_ektachrome_100": {
+   "sensitivity": 6.34,
+   "dyes": 0.7,
+   "sharpness": 2.23
+  },
+  "fujifilm_provia_100f": {
+   "sharpness": 2.81
+  },
+  "fujifilm_pro_400h": {
+   "sharpness": 1.41
+  },
+  "fujifilm_xtra_400": {
+   "sharpness": 0.88
+  },
+  "fujifilm_c200": {
+   "sharpness": 2.19
+  },
+  "ilford_hp5_plus": {
+   "tones": 0.35
+  },
+  "ilford_fp4_plus": {
+   "tones": 0.24
+  },
+  "ilford_delta_3200": {
+   "tones": 0.11
+  }
+ },
+ "spektrafilm": {
+  "fujifilm_c200": {
+   "sharpness": 3.78,
+   "grain": 55.99,
+   "grain_ratio": 1.56
+  },
+  "fujifilm_pro_400h": {
+   "sharpness": 3.35,
+   "grain": 0.63,
+   "grain_ratio": 0.99
+  },
+  "fujifilm_provia_100f": {
+   "sharpness": 8.73,
+   "grain": 3.99,
+   "grain_ratio": 1.04
+  },
+  "fujifilm_velvia_100": {
+   "sharpness": 6.36,
+   "grain": 7.71,
+   "grain_ratio": 1.08
+  },
+  "fujifilm_xtra_400": {
+   "sharpness": 6.5,
+   "grain": 75.18,
+   "grain_ratio": 1.75
+  },
+  "kodak_ektachrome_100": {
+   "sensitivity": 5.11,
+   "dyes": 0.78,
+   "sharpness": 9.69,
+   "grain": 19.96,
+   "grain_ratio": 1.2
+  },
+  "kodak_ektar_100": {
+   "tones": 1.39,
+   "sensitivity": 4.74,
+   "sharpness": 9.52
+  },
+  "kodak_gold_200": {
+   "tones": 1.25
+  },
+  "kodak_kodachrome_64": {},
+  "kodak_portra_160": {
+   "tones": 0.86,
+   "sensitivity": 3.25,
+   "sharpness": 8.94
+  },
+  "kodak_portra_400": {
+   "tones": 1.82,
+   "sensitivity": 34.13,
+   "sharpness": 10.11
+  },
+  "kodak_portra_800": {
+   "tones": 2.64,
+   "sensitivity": 3.11,
+   "sharpness": 9.0
+  },
+  "kodak_ultramax_400": {
+   "tones": 1.89,
+   "sensitivity": 1.69
+  },
+  "kodak_vision3_200t": {
+   "tones": 1.23,
+   "sensitivity": 3.53,
+   "dyes": 6.65,
+   "sharpness": 14.54,
+   "grain": 38.82,
+   "grain_ratio": 1.03
+  },
+  "kodak_vision3_250d": {
+   "sharpness": 9.37,
+   "grain": 36.98,
+   "grain_ratio": 1.1
+  },
+  "kodak_vision3_500t": {
+   "tones": 1.82,
+   "sensitivity": 3.12,
+   "dyes": 6.64,
+   "sharpness": 8.94,
+   "grain": 64.26,
+   "grain_ratio": 0.82
+  },
+  "kodak_vision3_50d": {
+   "tones": 2.03,
+   "sensitivity": 2.52,
+   "dyes": 6.3,
+   "sharpness": 11.51,
+   "grain": 60.97,
+   "grain_ratio": 1.56
+  },
+  "chart": {
+   "spectra": {
+    "error": 9.1,
+    "hue": 7.1,
+    "chroma": 1.08
+   },
+   "rgb": {
+    "error": 12.9,
+    "hue": 14.0,
+    "chroma": 1.06
+   }
+  }
+ },
+ "silverfox": {
+  "fujifilm_c200": {
+   "sharpness": 0.4,
+   "grain": 0.48,
+   "grain_ratio": 1.0
+  },
+  "fujifilm_pro_400h": {
+   "sharpness": 0.43,
+   "grain": 0.43,
+   "grain_ratio": 1.0
+  },
+  "fujifilm_provia_100f": {
+   "sharpness": 0.67,
+   "grain": 0.65,
+   "grain_ratio": 0.99
+  },
+  "fujifilm_velvia_100": {
+   "sharpness": 0.45,
+   "grain": 0.18,
+   "grain_ratio": 1.0
+  },
+  "fujifilm_xtra_400": {
+   "sharpness": 0.44,
+   "grain": 0.26,
+   "grain_ratio": 1.0
+  },
+  "kodak_ektachrome_100": {
+   "sensitivity": 0.0,
+   "dyes": 0.0,
+   "sharpness": 0.53,
+   "grain": 0.63,
+   "grain_ratio": 0.99
+  },
+  "kodak_ektar_100": {
+   "tones": 0.16,
+   "sensitivity": 0.0,
+   "sharpness": 1.95
+  },
+  "kodak_gold_200": {
+   "tones": 0.34
+  },
+  "kodak_kodachrome_64": {},
+  "kodak_portra_160": {
+   "tones": 0.12,
+   "sensitivity": 0.0,
+   "sharpness": 1.8
+  },
+  "kodak_portra_400": {
+   "tones": 0.08,
+   "sensitivity": 0.0,
+   "sharpness": 1.53
+  },
+  "kodak_portra_800": {
+   "tones": 0.09,
+   "sensitivity": 0.0,
+   "sharpness": 1.49
+  },
+  "kodak_ultramax_400": {
+   "tones": 0.09,
+   "sensitivity": 0.0
+  },
+  "kodak_vision3_200t": {
+   "tones": 0.06,
+   "sensitivity": 0.0,
+   "dyes": 0.0,
+   "sharpness": 0.44,
+   "grain": 1.6,
+   "grain_ratio": 1.0
+  },
+  "kodak_vision3_250d": {
+   "sharpness": 0.31,
+   "grain": 1.37,
+   "grain_ratio": 1.0
+  },
+  "kodak_vision3_500t": {
+   "tones": 0.33,
+   "sensitivity": 0.0,
+   "dyes": 0.0,
+   "sharpness": 0.34,
+   "grain": 3.71,
+   "grain_ratio": 1.01
+  },
+  "kodak_vision3_50d": {
+   "tones": 0.41,
+   "sensitivity": 0.0,
+   "dyes": 0.0,
+   "sharpness": 0.72,
+   "grain": 1.9,
+   "grain_ratio": 0.99
+  },
+  "chart": {
+   "spectra": {
+    "error": 4.5,
+    "hue": 3.5,
+    "chroma": 1.02
+   },
+   "rgb": {
+    "error": 11.2,
+    "hue": 9.0,
+    "chroma": 1.09
+   }
+  }
+ }
+}

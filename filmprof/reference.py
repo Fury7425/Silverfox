@@ -149,7 +149,7 @@ def film_dye(F, E, px=None, ev=0.0, grain=1.0, halo=1.0, inter=1.0, seed=1):
         pk = F.dev(i, hn[..., i]); p[..., i] = pk.sum(-1)
         if px and grain:
             q = F.sub[i]; v = F.grain_var(i, pk/q[:, 0], hn[..., i])/(px*px)
-            z = mirror_blur(rng.standard_normal(v.shape), F.p["grain"]["cloud_um"]/px); p[..., i] = np.clip(p[..., i]+grain*np.sqrt(v)*z, 0, F.amax[i])
+            z = mirror_blur(rng.standard_normal(v.shape), F.p["grain"]["cloud_um"]/px); p[..., i] += grain*np.sqrt(v)*z          # not limited to 0: clear film has its own fog, which varies both ways
     return F.dye(p)
 
 # ---- printing

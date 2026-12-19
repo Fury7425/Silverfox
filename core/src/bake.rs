@@ -533,10 +533,14 @@ impl Screen {
         self.rgb(&m.transmittance(a))
     }
 
-    pub fn table(&self, m: &Material) -> Lut {
-        Lut::build(m, [0.0; 3], m.amax, |t| self.rgb(t))
+    /// `spare`: dye amounts covered beyond clear and full, for grain.
+    pub fn table(&self, m: &Material, spare: f64) -> Lut {
+        Lut::build(m, [-spare; 3], m.amax.map(|a| a + spare), |t| self.rgb(t))
     }
 }
+
+/// How far grain may take a pixel past clear film or full dye.
+const GRAIN: f64 = 0.2;
 
 /// Everything after the film's dyes: either printing and viewing, or viewing the slide.
 pub struct Finish {
@@ -546,13 +550,13 @@ pub struct Finish {
 
 impl Finish {
     pub fn slide(film: &Material, look: Look) -> Finish {
-        Finish { paper: None, screen: Screen::new(film, look).table(film) }
+        Finish { paper: None, screen: Screen::new(film, look).table(film, GRAIN) }
     }
 
     /// `offset`: per-layer log exposure of the print.
     pub fn print(film: &Material, pr: Printer, offset: V3, look: Look) -> Finish {
-        let table = Lut::build(film, [0.0; 3], film.amax, |t| Printer::log_exposure(&pr.weight, t));
-        let screen = Screen::new(&pr.paper, look).table(&pr.paper);
+        let table = Lut::build(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN), |t| Printer::log_exposure(&pr.weight, t));
+        let screen = Screen::new(&pr.paper, look).table(&pr.paper, 0.0);
         Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), screen }
     }
 

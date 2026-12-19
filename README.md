@@ -26,8 +26,8 @@ Run it next to the `profiles` folder. Without arguments it prints all options. `
 | What | Distance from the published figure |
 |---|---|
 | Density curves | 0.0 to 0.4 % of the density range. Against the sheet itself for Kodak negative and all black-and-white films, against spektrafilm's reading of the sheet for the others |
-| Sharpness (MTF) | 0.0 to 0.4 points of 100, for the 17 films with a published curve |
-| Grain | Vision3 at every exposure: 0.1 to 0.9 %. Other films have one published figure, which is met |
+| Sharpness (MTF) | 0.0 to 0.4 points of 100 by formula, for the 17 films with a published curve. Read off a full run, colour films are 0.3 to 2.0 points away |
+| Grain | Vision3 at every exposure: 0.1 to 0.9 % by formula, 1.4 to 3.7 % read off a full run. Other films have one published figure, which is met within 1 % |
 | Light sensitivity, dye colours | Taken straight from the sheet for nine and four films. Others through spektrafilm |
 | Colour of a real photographed chart | Average error 4.5 a*b* units, about a tenth of the colours' strength; hue 3 degrees. Vision 500T 5279 on print film, from US 5,985,529. The simulated film is its successor 5219. The layer interaction was fitted to this same chart; patches left out of the fit are 5.1 off |
 | The same chart from an ordinary RGB photo | 11 units. RGB does not say which wavelengths a colour is made of, so the program has to guess. This is now the largest colour error |
@@ -35,6 +35,31 @@ Run it next to the `profiles` folder. Without arguments it prints all options. `
 | Development time, other films | Portra 800 pushed 1 and 2 stops: about 2 % of the range, without fitting. Tri-X and T-MAX at 20 to 24 C: about 1 %. Ilford's push times for HP5 Plus gain 0.9 and 1.7 stops instead of 1 and 2 |
 
 No published measurement exists for halation, so it can only be checked against one real CineStill 800T photo. The glow's colour agrees.
+
+## Compared with other open-source film simulations
+
+Average distance from the manufacturers' published figures, tested on 2026-12-20. Lower is better. In brackets: how many films could be tested, and the worst one.
+
+| | Silverfox | [spektrafilm](https://github.com/andreavolpato/spektrafilm) 0.3.4 | [fotufilm](https://github.com/DhaliwalX/fotufilm-engine) (film data only) |
+|---|---|---|---|
+| Density curves, % of range | **0.2** (9, worst 0.4) | 1.7 (9, worst 2.6) | 1.2 (8, worst 2.6) |
+| Light sensitivity, % | taken from the same sheets | 6.8 (9, worst 34); without Portra 400: 3.4 | 4.7 (5, worst 6.9) |
+| Dye colours, % of peak | taken from the same sheets | 5.1 (4, worst 6.7) | 1.8 (2, worst 2.8) |
+| Sharpness, points of 100 | **0.8** (14, worst 2.0) | 8.6 (14, worst 14.5) | 4.2 (9, worst 10.1) |
+| Grain, % | **1.1** (10, worst 3.7) | 36 (10, worst 75) | not run |
+| Real photographed colour chart, a*b* units | **4.5**; 5.1 on patches left out of its fit | 9.1 | not run |
+| The same chart from an ordinary RGB photo | **11.2** | 12.9 | not run |
+| Development time and temperature | any, simulated | no; two push curves for Portra 800 | fixed push and pull steps, mostly estimated |
+
+Read this with care:
+
+- **The test favours Silverfox.** It was built from these same published figures, so most rows show how closely it was fitted, not how well it predicts film nobody measured. The layer interaction was fitted to this very chart. The fairest single number is 5.1 against 9.1. Silverfox's author also wrote the test.
+- **The others aim at something else.** spektrafilm uses one sharpness and one grain setting for every film on purpose and leaves them to the user; its code calls its grain a very simple model. Silverfox's paper and slide data, and several of its films, come from spektrafilm.
+- **fotufilm's engine was not run**, because it does not build on Windows. Its files were graded, and where its blur and layer effects could be combined in two ways it got the better one. Its documents report grain at 0.86 to 1.21 times the published figure.
+- **Looks were not judged**, nor was halation, for which nothing is published.
+- Versions: spektrafilm commit 3bb2c2d, fotufilm commit 3183d06, both with default settings. Repeat it with `filmprof/compare_engines.py`; every film's score is in `sources/digitised/engine_comparison.json`.
+
+Other projects found but not tested: Lamphouse, Fixer and FilmLab (small projects), OpenEmulsion (creative looks without film data), Filmulator (no film stocks) and RawTherapee's film looks (lookup tables).
 
 ## What is measured and what is estimated
 

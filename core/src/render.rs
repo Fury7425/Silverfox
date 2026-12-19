@@ -399,11 +399,9 @@ fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f
             h.par_iter()
                 .enumerate()
                 .map(|(k, h)| {
-                    let mut d = m.p[i].at(*h);
-                    if grain {
-                        d += amp * m.grain[i].at(*h).max(0.0).sqrt() * noise[k];
-                    }
-                    m.dye_amount(i, d)
+                    let d = m.dye_amount(i, m.p[i].at(*h));
+                    // Not limited to 0: clear film has its own fog, which varies both ways.
+                    if grain { d + amp * m.grain[i].at(*h).max(0.0).sqrt() * noise[k] } else { d }
                 })
                 .collect()
         })
