@@ -502,7 +502,7 @@ pub fn decode(v: f64) -> f64 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Table C, dye amounts of the final material -> display values, plus the direct version it is tested against.
+/// How the final material looks on the screen: table C (dye amounts -> light seen), light seen -> display values, and the direct version the table is tested against.
 pub struct Screen {
     view: Viewer,
     black: f64,
@@ -533,9 +533,10 @@ impl Screen {
         self.rgb(&m.transmittance(a))
     }
 
-    /// `spare`: dye amounts covered beyond clear and full, for grain.
-    pub fn table(&self, m: &Material, spare: f64) -> Lut {
-        Lut::build(m, [-spare; 3], m.amax.map(|a| a + spare), |t| self.rgb(t))
+    /// Dye amounts `lo` to `hi` -> log10 of the XYZ seen, for `show`. Not the display values themselves: pulling colours into the
+    /// screen's range bends sharply near white, and reading between table points there was off by up to 1 CIEDE2000.
+    fn table(&self, m: &Material, lo: V3, hi: V3) -> Lut {
+        Lut::build(m, lo, hi, |t| self.view.xyz(t).map(|v| v.max(1e-30).log10()))
     }
 }
 
@@ -544,41 +545,49 @@ const GRAIN: f64 = 0.2;
 
 /// Everything after the film's dyes: either printing and viewing, or viewing the slide.
 pub struct Finish {
-    pub paper: Option<(Lut, Material, [f32; 3])>,
-    pub screen: Lut,
+    paper: Option<(Lut, Material, [f32; 3])>,
+    /// Dyes of the final material to log10 of the XYZ seen.
+    seen: Lut,
+    eye: Screen,
 }
 
 impl Finish {
     pub fn slide(film: &Material, look: Look) -> Finish {
-        Finish { paper: None, screen: Screen::new(film, look).table(film, GRAIN) }
+        let eye = Screen::new(film, look);
+        Finish { paper: None, seen: eye.table(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN)), eye }
     }
 
     /// `offset`: per-layer log exposure of the print.
     pub fn print(film: &Material, pr: Printer, offset: V3, look: Look) -> Finish {
         let table = Lut::build(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN), |t| Printer::log_exposure(&pr.weight, t));
-        let screen = Screen::new(&pr.paper, look).table(&pr.paper, 0.0);
-        Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), screen }
+        let eye = Screen::new(&pr.paper, look);
+        let seen = eye.table(&pr.paper, [0.0; 3], pr.paper.amax);
+        Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), seen, eye }
     }
 
     /// Film dyes to display values.
     #[inline]
     pub fn at(&self, a: [f32; 3]) -> [f32; 3] {
         match &self.paper {
-            None => self.screen.at(a),
+            None => self.show(self.seen.at(a)),
             Some((table, paper, s)) => self.develop_print(paper, s, table.at(a)),
         }
     }
 
     fn develop_print(&self, paper: &Material, s: &[f32; 3], h: [f32; 3]) -> [f32; 3] {
-        self.screen.at(std::array::from_fn(|j| if j < paper.n { paper.dye_amount(j, paper.p[j].at(h[j] + s[j])) } else { 0.0 }))
+        self.show(self.seen.at(std::array::from_fn(|j| if j < paper.n { paper.dye_amount(j, paper.p[j].at(h[j] + s[j])) } else { 0.0 })))
     }
 
-    /// Average light through a patch of dye clouds to display values.
-    pub fn from_light(&self, c: &Clouds, light: [f32; 3]) -> [f32; 3] {
-        match (&self.paper, &c.eye) {
-            (Some((_, paper, s)), _) => self.develop_print(paper, s, light.map(f32::log10)),
-            (None, Some(eye)) => eye.show(light.map(f64::from)).map(|v| v as f32),
-            (None, None) => [0.0; 3],
+    /// Log10 of XYZ to display values.
+    fn show(&self, xyz: [f32; 3]) -> [f32; 3] {
+        self.eye.show(xyz.map(|v| 10f64.powf(v as f64))).map(|v| v as f32)
+    }
+
+    /// Average light through a patch of dye clouds, from `Clouds::light`, to display values.
+    pub fn from_light(&self, light: [f32; 3]) -> [f32; 3] {
+        match &self.paper {
+            Some((_, paper, s)) => self.develop_print(paper, s, light.map(f32::log10)),
+            None => self.eye.show(light.map(f64::from)).map(|v| v as f32),
         }
     }
 }
@@ -588,19 +597,16 @@ impl Finish {
 pub struct Clouds {
     /// Dye amounts to log10 of the paper's exposure or, for slides, of the XYZ seen.
     table: Lut,
-    eye: Option<Screen>,
 }
 
 impl Clouds {
     pub fn new(film: &Material, print: Option<&Printer>, look: Look) -> Clouds {
         let (lo, hi) = ([-0.35; 3], film.amax.map(|a| 1.6 * a + 0.6));
-        match print {
-            Some(pr) => Clouds { table: Lut::build(film, lo, hi, |t| Printer::log_exposure(&pr.weight, t)), eye: None },
-            None => {
-                let eye = Screen::new(film, look);
-                Clouds { table: Lut::build(film, lo, hi, |t| eye.view.xyz(t).map(|v| v.max(1e-30).log10())), eye: Some(eye) }
-            }
-        }
+        let table = match print {
+            Some(pr) => Lut::build(film, lo, hi, |t| Printer::log_exposure(&pr.weight, t)),
+            None => Screen::new(film, look).table(film, lo, hi),
+        };
+        Clouds { table }
     }
 
     #[inline]

@@ -70,11 +70,12 @@ pub struct Emulsion<'a> {
     crowd: Vec<Vec<f32>>,
 }
 
-/// An emulsion's `more` and `crowd`, found once and valid for any cell size.
+/// An emulsion's `more` and `crowd`, found once and valid for any cell size, and its `boost` as a starting point.
 #[derive(Clone)]
 pub struct Tuning {
     more: Vec<f64>,
     crowd: Vec<Vec<f32>>,
+    boost: Vec<Vec<f32>>,
 }
 
 /// One layer at one exposure: what the simulation gives and what the film's sheet says.
@@ -88,7 +89,8 @@ pub struct Reading {
 
 impl<'a> Emulsion<'a> {
     pub fn new(m: &'a Material, film: &Profile, cell: f64) -> Emulsion<'a> {
-        let mut e = Emulsion::tuned(m, film, cell, Tuning { more: vec![1.0; m.n], crowd: vec![vec![1.0; GRID]; m.n] });
+        let ones = vec![vec![1.0; GRID]; m.n];
+        let mut e = Emulsion::tuned(m, film, cell, Tuning { more: vec![1.0; m.n], crowd: ones.clone(), boost: ones });
         let off = |e: &Emulsion, i: usize, shares: &[f64], seed: u64| -> Vec<f64> {
             shares
                 .par_iter()
@@ -133,14 +135,13 @@ impl<'a> Emulsion<'a> {
 
     /// With the corrections already known.
     pub fn tuned(m: &'a Material, film: &Profile, cell: f64, t: Tuning) -> Emulsion<'a> {
-        let boost = vec![vec![1.0; GRID]; m.n];
-        let mut e = Emulsion { m, cell, diffusion: diffusion(m, film), coats: Vec::new(), boost, zero: vec![0.0; m.n], more: t.more, crowd: t.crowd };
+        let mut e = Emulsion { m, cell, diffusion: diffusion(m, film), coats: Vec::new(), boost: t.boost, zero: vec![0.0; m.n], more: t.more, crowd: t.crowd };
         e.build();
         e
     }
 
     pub fn tuning(&self) -> Tuning {
-        Tuning { more: self.more.clone(), crowd: self.crowd.clone() }
+        Tuning { more: self.more.clone(), crowd: self.crowd.clone(), boost: self.boost.clone() }
     }
 
     fn exposure(&self, j: usize) -> f64 {
@@ -209,23 +210,22 @@ impl<'a> Emulsion<'a> {
         let at: Vec<usize> = (0..GRID).step_by(20).collect();
         let want: Vec<f64> = at.iter().map(|j| m.dye_amount(i, m.p[i].at(self.exposure(*j) as f32)) as f64).collect();
         let used: Vec<usize> = (0..at.len()).filter(|k| want[*k] > 0.02 && want[*k] < 0.999 * m.amax[i]).collect();
-        self.boost[i] = vec![1.0; GRID];
         let clear = if m.reversal { GRID - 1 } else { 0 };
-        self.zero[i] = self.seen(i, clear, 1) as f32;
+        // Always the same random numbers: otherwise the search would chase the grain instead of settling.
+        const SEED: u64 = 1000;
+        self.zero[i] = self.seen(i, clear, SEED) as f32;
         let (Some(first), Some(last)) = (used.first().copied(), used.last().copied()) else { return };
         let fogged: f64 = self.coats[i].iter().map(|c| c.fogged as f64).sum();
-        let mut b = vec![1.0f64; at.len()];
-        for turn in 0..5u64 {
+        // Go on from the last result. Where clouds already cover the film, more crystals change little, so a fresh start would end too low.
+        let mut b: Vec<f64> = at.iter().map(|j| self.boost[i][*j] as f64).collect();
+        for _ in 0..12 {
             let zero = self.zero[i] as f64;
             let this: &Emulsion = self;
-            let found: Vec<(usize, f64)> = used
-                .par_iter()
-                .map(|k| {
-                    let d = (this.seen(i, at[*k], 1000 * (turn + 1) + *k as u64) - zero + fogged).max(1e-3);
-                    (*k, (b[*k] * ((want[*k] + fogged) / d).clamp(0.5, 2.0).powf(1.2)).clamp(0.1, 6.0))
-                })
-                .collect();
-            found.into_iter().for_each(|(k, v)| b[k] = v);
+            let off: Vec<f64> = used.par_iter().map(|k| (want[*k] + fogged) / (this.seen(i, at[*k], SEED) - zero + fogged).max(1e-3)).collect();
+            if off.iter().all(|v| (v - 1.0).abs() < 0.002) {
+                break;
+            }
+            used.iter().zip(&off).for_each(|(k, v)| b[*k] = (b[*k] * v.clamp(0.5, 2.0).powf(1.2)).clamp(0.1, 6.0));
             let (low, high) = (b[first], b[last]);
             b[..first].fill(low);
             b[last + 1..].fill(high);
@@ -235,7 +235,7 @@ impl<'a> Emulsion<'a> {
                     (b[k] + (b[(k + 1).min(b.len() - 1)] - b[k]) * f) as f32
                 })
                 .collect();
-            self.zero[i] = self.seen(i, clear, turn + 2) as f32;
+            self.zero[i] = self.seen(i, clear, SEED) as f32;
         }
     }
 
@@ -398,7 +398,7 @@ pub fn picture(
                     }
                 }
                 let share = 1.0 / (step * step) as f32;
-                sum.iter().map(|s| finish.from_light(clouds, s.map(|v| v * share))).collect()
+                sum.iter().map(|s| finish.from_light(s.map(|v| v * share))).collect()
             })
             .collect();
         for (t, tile) in tiles.iter().enumerate() {

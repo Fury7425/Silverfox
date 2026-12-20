@@ -7,7 +7,7 @@ use silverfox_core::{
     blur::gaussian,
     crystals::Emulsion,
     export, halo,
-    render::{print_for, render_crystals},
+    render::{Frame, print_for, render_crystals},
     spectra::*,
     upsample,
 };
@@ -346,6 +346,7 @@ fn matches_the_python_reference() {
 #[test]
 fn crystals_match_the_sheets() {
     let l = lib();
+    let mut wrong = Vec::new(); // all of them at the end: a run takes minutes
     for id in ["kodak_portra_400", "kodak_vision3_500t", "fujifilm_velvia_100", "kodak_tri_x_400"] {
         let film = l.find(id).unwrap();
         let m = Material::new(film, 0, 1.0).unwrap();
@@ -357,15 +358,22 @@ fn crystals_match_the_sheets() {
                     "{id:20} layer {i} ({:.2} x the profile's count): density {:.3} / {:.3}, rms x1000 {:.1} / {:.1}",
                     e.more[i], r.density, r.density_wanted, r.rms * 1e3, r.rms_wanted * 1e3
                 );
-                assert!((r.density - r.density_wanted).abs() < 0.04, "{id} layer {i}: {r:?}");
+                if (r.density - r.density_wanted).abs() >= 0.04 {
+                    wrong.push(format!("{id} layer {i}: density {:.3}, wanted {:.3}", r.density, r.density_wanted));
+                }
             }
             let off = r.iter().map(|r| (r.rms / r.rms_wanted).ln()).sum::<f64>() / r.len() as f64;
             // 256 spots are read, which leaves about 5 % chance error on each single figure.
-            assert!(off.abs() < 0.1, "{id} layer {i}: grain off by a factor {:.2}", off.exp());
+            if off.abs() >= 0.1 {
+                wrong.push(format!("{id} layer {i}: grain off by a factor {:.2}", off.exp()));
+            }
             // In the deepest shadows a few large crystals stay finer than the formula says: up to 25 % with dye, more with opaque silver.
-            assert!(r[1..].iter().all(|r| (r.rms / r.rms_wanted).ln().abs() < 0.25), "{id} layer {i}: {r:?}");
+            if r[1..].iter().any(|r| (r.rms / r.rms_wanted).ln().abs() >= 0.25) {
+                wrong.push(format!("{id} layer {i}: grain {r:?}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Crystals followed one by one must develop in the share the film's curve says.
@@ -393,15 +401,20 @@ fn crystals_agree_with_the_fast_engine() {
         let p = Params { film: id.into(), frame_mm: 4.0, ..Params::default() };
         let photo = Photo::new(64, 64, vec![colour; 64 * 64]);
         let fast = Renderer::new().render(&l, photo.view(), &Params { grain: 0.0, ..p.clone() }, Space::Srgb).unwrap().rgb[0];
-        let part = |x: f64| {
-            let c = Crystals { area_mm: Some([x, 1.0, 1.0, 1.0]), ..Crystals::default() };
+        let part = |x: f64, pixel_um: f64| {
+            let c = Crystals { area_mm: Some([x, 1.0, 1.0, 1.0]), pixel_um, ..Crystals::default() };
             render_crystals(&l, photo.view(), &p, Space::Srgb, &c, &|_| ()).unwrap().0
         };
-        let (a, b) = (part(1.0), part(1.1));
+        let (a, b) = (part(1.0, 4.0), part(1.1, 4.0));
         assert_eq!((a.w, a.h), (250, 250));
-        let mean: [f32; 3] = std::array::from_fn(|k| a.rgb.iter().map(|c| bake::decode(c[k] as f64)).sum::<f64>() as f32 / a.rgb.len() as f32);
-        let d = delta_e(screen_lab(mean.map(|v| encode(v as f64) as f32)), screen_lab(fast));
-        println!("{id}: crystals and fast engine differ by {d:.2}");
+        let off = |f: &Frame| {
+            let mean: [f32; 3] = std::array::from_fn(|k| f.rgb.iter().map(|c| bake::decode(c[k] as f64)).sum::<f64>() as f32 / f.rgb.len() as f32);
+            delta_e(screen_lab(mean.map(|v| encode(v as f64) as f32)), screen_lab(fast))
+        };
+        // The fast picture has no grain and published densities average light over 48 um, so compare at that size. In 4 um pixels grain is
+        // strong, and the print's curve turns it into a shift of the mean that has nothing to do with the two engines agreeing.
+        let d = off(&part(1.0, 50.0));
+        println!("{id}: crystals and fast engine differ by {d:.2}, in 4 um pixels by {:.2}", off(&a));
         assert!(d < 3.0, "{id}: {d:.2}");
         // 0.1 mm is 25 pixels: the same crystals must appear, shifted.
         for y in (0..250).step_by(7) {

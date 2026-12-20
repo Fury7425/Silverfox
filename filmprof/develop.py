@@ -75,9 +75,10 @@ class Emulsion:
         return out
     def level(s):
         """Published densities are averages of light over large spots. Tune the number of developed crystals until the light through the clouds agrees."""
-        h = s.F.hh; s.zero = []; s.boost = np.ones((s.F.n, len(h)), np.float32); at = np.arange(0, len(h), 20); rng = np.random.default_rng(11); m = int(400/s.cell)
+        # boost goes on from the last result: five rounds from scratch end too low where clouds already cover the film
+        h = s.F.hh; s.zero = []; s.boost = getattr(s, "boost", np.ones((s.F.n, len(h)), np.float32)); at = np.arange(0, len(h), 20); rng = np.random.default_rng(11); m = int(400/s.cell)
         for i in range(s.F.n):
-            P = np.interp(h[at], h, s.F.P[:, i]); P = s.F.amax[i]-P if s.F.rev else P; use = (P > .02) & (P < .999*s.F.amax[i]); b = np.ones(len(at)); fogs = sum(c["fogged"] for c in s.layers[i])
+            P = np.interp(h[at], h, s.F.P[:, i]); P = s.F.amax[i]-P if s.F.rev else P; use = (P > .02) & (P < .999*s.F.amax[i]); b = s.boost[i][at].astype(float); fogs = sum(c["fogged"] for c in s.layers[i])
             seen = lambda j, r: -np.log10(np.mean(10.0**-s.patch(i, np.full((m, m), h[at[j]]), r)))
             clear = len(at)-1 if s.F.rev else 0; zero = seen(clear, rng)                            # clear film: fog only
             for _ in range(5):
