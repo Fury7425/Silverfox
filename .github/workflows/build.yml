@@ -15,18 +15,24 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # The engine on its own: no window, no graphics card. Checked on every system the programs are built for.
-  engine:
-    name: Engine (${{ matrix.system }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - system: Windows
-            runner: windows-latest
-          - system: Linux
-            runner: ubuntu-24.04
-    runs-on: ${{ matrix.runner }}
+  # The engine on its own: no window, no graphics card. Each system's programs are built only once its engine passes.
+  engine-windows:
+    name: Engine (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile
+        run: cargo build --locked --release -p silverfox-core --all-targets --keep-going --message-format short
+      - name: Test
+        run: cargo test --locked --release -p silverfox-core --no-fail-fast -- --nocapture
+
+  engine-linux:
+    name: Engine (Linux)
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +47,7 @@ jobs:
   # The programs for Windows: the app and the command-line program, in a folder with the profiles.
   windows:
     name: Windows
+    needs: engine-windows
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -79,6 +86,7 @@ jobs:
   # The programs for Linux (x86_64): in one tar file, so both stay executable when GitHub zips the download.
   linux:
     name: Linux
+    needs: engine-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
