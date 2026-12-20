@@ -12,7 +12,10 @@ use crate::{
     profile::{Bath, DevLayer, Development, Polarity, Profile, Sublayer},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, OnceLock},
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Agitation {
@@ -102,12 +105,12 @@ struct Change {
 }
 
 fn change(b: &Bath, u: f64, hot: f64) -> Change {
-    let (a, n) = (response(b, u, hot), response(b, 1.0, 1.0));
+    let (a, n) = (remembered(b, u, hot), remembered(b, 1.0, 1.0));
     Change { silver: a.0 / n.0, shift: a.1 - n.1, width: a.2 / n.2, fog: (a.3 - n.3) / n.0 }
 }
 
 /// Photons at which half the crystals have started after one normal development.
-const KNEE: f64 = 6.5;
+pub(crate) const KNEE: f64 = 6.5;
 const PHOTONS: usize = 600;
 const LIGHT: usize = 126;
 
@@ -142,6 +145,23 @@ fn caught() -> &'static Vec<Vec<f64>> {
             })
             .collect()
     })
+}
+
+/// `response`, which takes milliseconds, kept for the next time the same is asked: a slider changes one thing and asks for the rest again.
+pub(crate) fn remembered(b: &Bath, u: f64, hot: f64) -> (f64, f64, f64, f64) {
+    static KEPT: Mutex<BTreeMap<[u64; 5], (f64, f64, f64, f64)>> = Mutex::new(BTreeMap::new());
+    let key = [u, hot, b.fog, b.order, b.life].map(f64::to_bits);
+    let kept = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = kept().get(&key) {
+        return *v;
+    }
+    let v = response(b, u, hot);
+    let mut all = kept();
+    if all.len() > 2000 {
+        all.clear();
+    }
+    all.insert(key, v);
+    v
 }
 
 /// One emulsion after `u` normal times, as a normal curve against log photons: height, centre, width; and the height of its fog.

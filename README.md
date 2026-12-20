@@ -13,11 +13,43 @@ silverfox-cli render photo.nef out.tif --film kodak_tri_x_400 --filter Red25 --g
 silverfox-cli render photo.nef out.jpg --film kodak_tri_x_400 --developer 1 --minutes 11 --celsius 20 --ev -1
 silverfox-cli render photo.nef out.jpg --film kodak_portra_400 --crystals
 silverfox-cli microscope photo.nef out.jpg --film kodak_portra_400 --at 0.5,0.5
+silverfox-cli live photo.nef out.jpg --film kodak_portra_400 --at 0.5,0.5 --wide 48 --minute 2
 ```
 
 Run it next to the `profiles` folder. Without arguments it prints all options. `list` shows every film's developers and their published times.
 
 `--crystals` develops every crystal of the film instead of using their statistics. It takes minutes.
+
+## What you can change
+
+| Stage | Settings | What it does |
+|---|---|---|
+| Camera | `--ev`, `--meter` | Exposure of the film in stops, or metered for mid grey |
+| | `--recover` | Stops given back to lights the digital camera clipped. 3 to 5 makes lamps at night glow. RAW files with one or two clipped channels are repaired by themselves |
+| | `--neutral-light` | Takes the colour of the light out before the film sees it |
+| | `--filter` | Yellow8, DeepYellow15, Orange21, Red25, Green58, Cooling80A, Warming85B |
+| Film | `--film`, `--frame` | One of 30 films; size of the frame in mm, which sets grain, halation and sharpness |
+| | `--halation`, `--interaction`, `--grain` | 1 is the real film |
+| | `--seed` | Another piece of the same film |
+| Development | `--developer`, `--minutes`, `--celsius`, `--agitation` | Simulated from the crystals up: speed, contrast, fog and grain follow |
+| | `--dev` | A development the maker published curves for, such as a push |
+| Print | `--print`, `--grade`, `--light` | Paper, print film or lab scan; paper grade; the light a grey card is printed neutral for |
+| | `--brightness`, `--yellow`, `--magenta`, `--fixed-print` | Darkroom corrections. Fixed print: the lab does not correct for the exposure |
+| | `--glare`, `--black` | Light reflected by the print, and how far its black is stretched to the screen's |
+| Crystals | `--crystals`, `--cell`, `--pixel`, `--area` | Develops every crystal instead of using their statistics |
+
+## Watching it develop
+
+`silverfox-cli live`, or `live.rs` in the engine, shows the film at any minute of its development and at any magnification, from the whole photo down to single crystals.
+
+- **Single crystals:** each starts at its own minute, turns to silver and makes a dye cloud. Neighbours compete for the same dye material, and the layers hold each other back. You can look from above, cut through the film, or pick one layer.
+- **Zooming:** a place on the film always shows the same crystals. They appear by size while you zoom in; until then they are drawn as an average.
+- **Brightness:** dye and silver follow the normal engine at every minute, so the finished film is the photo's own negative.
+- **Pushes without a time:** some makers publish a push only as a curve. It gets the minutes after which a grey card is equally dense.
+
+Where each crystal lies is random. When it starts follows from the photons it caught and the development law, not from a recording of real film. Kodachrome is not simulated. The scan and print pictures are illustrations: how paper develops over time is not simulated.
+
+`filmprof/live.py` is the same in Python. The Rust version is tested against it: same crystals, same averages, same pictures.
 
 ## How close it is
 
@@ -33,6 +65,12 @@ Run it next to the `profiles` folder. Without arguments it prints all options. `
 | The same chart from an ordinary RGB photo | 11 units. RGB does not say which wavelengths a colour is made of, so the program has to guess. This is now the largest colour error |
 | Development time, ECN-2 | 0.01 density over 2:20 to 3:40 (Kodak's plots for Vision3 200T), 0.02 over 102 to 110 F |
 | Development time, other films | Portra 800 pushed 1 and 2 stops: about 2 % of the range, without fitting. Tri-X and T-MAX at 20 to 24 C: about 1 %. Ilford's push times for HP5 Plus gain 0.9 and 1.7 stops instead of 1 and 2 |
+
+The program and the Python reference were compared on 1,365 combinations of film, print, grade, filter, exposure and development (2026-12-20): flat colours differ by 0.02 CIEDE2000 on average.
+
+Developing every film crystal by crystal was compared with the normal engine in 118 cases, at 0.7, 1 and 1.5 times the normal time: 0.6 CIEDE2000 on average. Greys drifted most at long times, up to 3.5 for Vision3 500T on print film. Since then the crystal print is balanced on a grey card, as a lab does. In the Python version that leaves at most 0.9 in seven films, and 0.2 on the card itself.
+
+In small pixels, grain averages over the dye clouds inside each pixel, and neighbouring pixels share clouds. Against simulated single crystals the strength is within 4 % from 4 to 24 um per pixel (Tri-X: 7 % at 4 um). A 36 mm frame 6,000 pixels wide has 6 um pixels.
 
 No published measurement exists for halation, so it can only be checked against one real CineStill 800T photo. The glow's colour agrees.
 
@@ -95,7 +133,7 @@ Developer, time, temperature and agitation are free. `core/src/chemistry.rs` and
 
 `python filmprof/crystals.py` tests this on two 400-speed Kodak films whose full recipes and measurements are printed in US patent 6,696,232. Given only the recipe, the red and green layers come out within 0.2 log exposure of the measured speed (mean error -0.03, spread 0.07; a stop is 0.3). Grain is 6 % high, 7 % low and 8 % high for three layers and 79 % high for the fourth. The blue layers fail: their thick crystals come out about 1.5 to 2 stops too slow.
 
-`--crystals` and `filmprof/develop.py` develop these crystals one by one. Their density meets the published curve within 0.02. Their grain is within about 10 % of the published figure, except in the deepest shadows, where it comes out up to a quarter too fine.
+`--crystals` and `filmprof/develop.py` develop these crystals one by one, and balance the print on a grey card. Their density meets the published curve within 0.02. Their grain is within about 10 % of the published figure, except in the deepest shadows, where it comes out up to a quarter too fine.
 
 Silver weight is never an input. The films come out at about 2 to 13 g/m2 (Superia X-TRA 400 at 20 is the exception); the patent's printed recipes contain 6.7 and 7.5.
 
@@ -120,5 +158,6 @@ Not built yet: scene light chosen by the user (4.1), viewing under anything but 
 - `filmprof/measured.py` and `filmprof/colour_sheets.py`: digitise sharpness, grain, density, sensitivity and dyes from the colour sheets. `filmprof/crystals.py` turns them into crystals.
 - `filmprof/fidelity.py`: scores every film against its published measurements. `filmprof/chart.py`: against the real colour chart.
 - `filmprof/develop.py PHOTO FILM OUT.jpg`: develops the whole frame from every crystal, tens of billions of them, and prints it through the dye clouds. Takes minutes. `check` compares its density and grain with the published figures.
+- `filmprof/live.py`: follows the crystals through the development; `python filmprof/live.py sample` renews the numbers `live.rs` is tested against. `filmprof/crystal_counts.py` works out how many crystals each film needs for its published grain.
 - `filmprof/microscope.py`: shows the crystals, photons and dye clouds in a tiny patch of a photo.
 - `filmprof/reference.py`: an independent, slow version of the whole simulation. `python filmprof/reference.py vectors` writes the numbers the Rust tests compare against.

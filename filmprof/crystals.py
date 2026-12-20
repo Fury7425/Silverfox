@@ -275,7 +275,7 @@ def report(s, extra=""):
     print(f"{s.id:24s} crystals {min(l[0].min() for l in s.lay):.2f}-{max(l[0].max() for l in s.lay):.2f} um, {s.per_frame():5.1f} bn per frame, silver {s.silver():5.2f} g/m2, curve error {max(l[3] for l in s.lay):.3f}, rms {getattr(s, 'miss', 1):.2f} x published, c {'/'.join(f'{p[3]:.1f}' for p in s.par)}, b {'/'.join(f'{p[1]:.1f}' for p in s.par)}{', rms curves off by '+'/'.join(f'{100*e:.0f}' for e in s.error)+' %' if hasattr(s, 'error') else ''}{extra}")
 def write(p, fits, sources):
     for d, s in zip(p["developments"], fits): d.update(sublayers(s))
-    p["grain"] = {"cloud_um": 1.5}; p["sources"] |= sources; save("film", p)
+    p["grain"] = {}; p["sources"] |= sources; save("film", p)
 
 def colour(pid):
     f = ROOT/"profiles/film"/f"{pid}.json"; p = json.loads(f.read_text("utf-8")); slide = p["polarity"] == "reversal"; m = MEASURED.get(pid, {})

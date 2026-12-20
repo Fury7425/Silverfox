@@ -1,0 +1,15 @@
+[package]
+name = "silverfox"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+silverfox-core = { path = "../core" }
+eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+half = { version = "2.7", features = ["bytemuck"] }
+rfd = "0.18"
+
+[dev-dependencies]
+pollster = "1"

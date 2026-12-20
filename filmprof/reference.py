@@ -6,7 +6,7 @@
 import argparse, functools, json, pathlib, sys
 import numpy as np
 from scipy.ndimage import gaussian_filter
-from scipy.special import ndtr
+from scipy.special import erf, ndtr
 from common import ROOT, WL
 
 SP = np.loadtxt(ROOT/"core/data/spectra.csv", delimiter=","); CMF = SP[:, 1:4]
@@ -76,7 +76,7 @@ class Material:
         s.S = np.array([10.0**np.array(l["log_sensitivity"]) for l in p["layers"]]); s.d = np.array([l["dye"] for l in p["layers"]]); s.dmin = np.array(p["dmin"])
         d = next((v for v in p["developments"] if v["name"] == dev), None) if isinstance(dev, str) else p["developments"][dev]
         if chem: from chemistry import process; d = process(p, **chem)
-        s.sub = [np.array([[q["amount"], q["center"], q["width"], q.get("grains_per_um2", 1)] for q in l["sublayers"]]) for l in d["layers"]]
+        s.done = d["layers"]; s.sub = [np.array([[q["amount"], q["center"], q["width"], q.get("grains_per_um2", 1)] for q in l["sublayers"]]) for l in d["layers"]]
         s.c = [max(l.get("exhaustion", 0), 1e-3) for l in d["layers"]]; s.fog = [l.get("fog", 0) for l in d["layers"]]; s.trim = [l.get("grain_trim") for l in d["layers"]]; s.spread = p["coupling"].get("spread", 1.0)
         s.n = len(s.sub); s.rev = p["polarity"] == "reversal"; s.amax = np.array([q[:, 0].sum() for q in s.sub]); s.M = np.array(p["coupling"]["matrix"])
         iso = d.get("ei") or p.get("iso"); s.h0 = np.log10(p["h_mid"] if p["h_mid"] else 10/iso); s.bal = ILL[p["balance_illuminant"]]
@@ -91,6 +91,9 @@ class Material:
         v = ((q[:, 0]/(1-base)*c/k*left)**2*(-np.log(left)/c)/q[:, 3]).sum(-1); return v*np.interp(np.asarray(h)-s.h0, np.linspace(-3, 3, 61), s.trim[i]) if s.trim[i] else v
     def neutral(s, h): return np.stack([np.interp(h[..., i], s.hh, s.P[:, i]) for i in range(s.n)], -1)
     def dye(s, p): return s.amax-p if s.rev else p
+    def neutral_held(s, light):
+        """Development of each layer in a flat area with these layer exposures (grey card = .184), layer interaction included."""
+        h = np.log10(np.maximum(light, 1e-6)/MID)+s.h0; hp = h-s.M@s.neutral(h); return s.neutral(np.array([np.interp(hp[i], s.hh-s.P@s.M[i], s.hh) for i in range(s.n)]))
     def density(s, a): return s.dmin+a@s.d
 
 def mirror_blur(a, sig): return a if sig < .3 else gaussian_filter(a, sig, mode="reflect", truncate=5)
@@ -113,7 +116,8 @@ def scatter_transform(px, shape, cycles, mtf, cloud=0.0):
     """How the emulsion passes each spatial frequency: its measured MTF, continued past the last point at the same rate. cloud: blur (um) added later by dye clouds that are simulated one by one."""
     h, w = shape; f = np.hypot(np.fft.fftfreq(h, px)[:, None], np.arange(w//2+1)[None]/(w*px))*1000; c, m = np.r_[0, cycles], np.r_[1, mtf]
     if cloud: m = np.minimum(m/np.exp(-2*np.pi**2*(cloud*1e-3*c)**2), 1)
-    fall = max(np.log(max(m[-4], 1e-6)/max(m[-1], 1e-6))/(c[-1]-c[-4]), 1e-3); return np.where(f <= c[-1], np.interp(f, c, m), m[-1]*np.exp(-fall*(f-c[-1])))
+    fall = max(np.log(max(m[-4], 1e-6)/max(m[-1], 1e-6))/(c[-1]-c[-4]), 1e-3); y = np.where(f < c[1], 1-(1-m[1])*(f/c[1])**2, np.interp(f, c, m))      # below the first measurement like any smooth blur; a straight line there would veil the whole picture
+    return np.where(f <= c[-1], y, m[-1]*np.exp(-fall*(f-c[-1])))
 def halo_light(e, px, base, density, q=None, cycles=None, mtf=None, cloud=0.0):
     """One layer's light after scatter in the emulsion and halation, total light unchanged. q: halation strength; None gives the halo alone. The picture's edge is mirrored."""
     from scipy.fft import next_fast_len
@@ -126,7 +130,7 @@ def halo_light(e, px, base, density, q=None, cycles=None, mtf=None, cloud=0.0):
 def expose(F, rgb, light=None, filt=None):
     """Scene RGB to log exposure per layer, without blur. Filters are exposure-compensated."""
     f = np.ones(81) if filt is None else filt; E = lookup_a(table_a(F.S, F.bal, light, f), rgb)
-    if filt is not None: E = E/np.exp(np.log((F.S@(F.bal*f))/(F.S@F.bal)).mean())
+    if filt is not None: E = E/((F.S@(F.bal*f))/(F.S@F.bal)).mean()
     return np.maximum(E, 1e-6)
 
 def latent(F, E, px=None, ev=0.0, halo=1.0, inter=1.0, cloud=None):
@@ -142,6 +146,22 @@ def latent(F, E, px=None, ev=0.0, halo=1.0, inter=1.0, cloud=None):
         x = F.hh-F.P@M[i]; assert (np.diff(x) > 0).all(), "interaction too strong"; hp[..., i] = np.interp(hp[..., i], x, F.hh)
     return hp
 
+DIFFUSION = 1.0         # um, how far oxidised developer travels [inferred: the published MTF curves leave room for about this much]
+COATS = (1.8, 0.8)      # um: crystals above the first are the fast coat, below the second the slow one. The patent films are built this way
+def cloud_um(F, i):
+    """Mean width of the dye clouds of layer i."""
+    q, d = (np.array([u[k] for u in F.done[i]["sublayers"]]) for k in ("amount", "diameter_um")); far = DIFFUSION if F.n == 3 or F.p["process"] == "C-41" else 0; v = 0
+    for lo, hi in ((COATS[0], 99), (COATS[1], COATS[0]), (0, COATS[1])) if F.n == 3 else ((0, 99),):
+        k = (d > lo) & (d <= hi); v += q[k].sum()*((np.average(d[k], weights=q[k])/4)**2+far**2) if k.any() else 0
+    return np.sqrt(v/q.sum())
+def grain_spread(px, cloud):
+    """Blur, in pixels, that gives white noise the grain's strength in pixels of px um: each averages over dye clouds, and neighbours share clouds. Over larger areas the strength stays the published one."""
+    r = cloud/px; left = erf(.5/r)-2*r/np.sqrt(np.pi)*-np.expm1(-.25/r**2); wide = .5/(np.sqrt(np.pi)*left); k = np.arange(1, 11)
+    if wide > 2: return wide
+    lo, hi = .1, 2.5
+    for _ in range(30): b = (lo+hi)/2; w = np.exp(-.5*(k/b)**2); lo, hi = (b, hi) if (1+2*(w*w).sum())/(1+2*w.sum())**2 > left else (lo, b)
+    return (lo+hi)/2
+
 def film_dye(F, E, px=None, ev=0.0, grain=1.0, halo=1.0, inter=1.0, seed=1):
     """Layer exposures (h,w,n) to dye amounts, with grain from the statistics of the crystals. develop.py places the crystals themselves."""
     hn = latent(F, E, px, ev, halo, inter); p = np.zeros_like(hn); rng = np.random.default_rng(seed)
@@ -149,7 +169,7 @@ def film_dye(F, E, px=None, ev=0.0, grain=1.0, halo=1.0, inter=1.0, seed=1):
         pk = F.dev(i, hn[..., i]); p[..., i] = pk.sum(-1)
         if px and grain:
             q = F.sub[i]; v = F.grain_var(i, pk/q[:, 0], hn[..., i])/(px*px)
-            z = mirror_blur(rng.standard_normal(v.shape), F.p["grain"]["cloud_um"]/px); p[..., i] += grain*np.sqrt(v)*z          # not limited to 0: clear film has its own fog, which varies both ways
+            z = gaussian_filter(rng.standard_normal(v.shape), grain_spread(px, cloud_um(F, i)), mode="reflect", truncate=5); p[..., i] += grain*np.sqrt(v)*z          # not limited to 0: clear film has its own fog, which varies both ways
     return F.dye(p)
 
 # ---- printing

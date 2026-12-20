@@ -22,6 +22,11 @@ pub struct Curve {
 }
 
 impl Curve {
+    /// On a material's own exposure grid.
+    pub(crate) fn of(h0: f64, f: impl Fn(f64) -> f64) -> Curve {
+        Curve { lo: (h0 + LO) as f32, v: (0..GRID).map(|i| f(h0 + LO + STEP * i as f64) as f32).collect() }
+    }
+
     #[inline]
     pub fn at(&self, x: f32) -> f32 {
         let t = ((x - self.lo) * (1.0 / STEP as f32)).max(0.0);
@@ -42,6 +47,13 @@ pub(crate) fn cdf(x: f64) -> f64 {
     ];
     let e = t * (-z * z + C.iter().fold(0.0, |a, c| a * t + c)).exp();
     if x >= 0.0 { 1.0 - 0.5 * e } else { 0.5 * e }
+}
+
+/// Daylight through a film, against the bare light, as display values.
+fn on_table(t: &Spec, space: Space) -> V3 {
+    let c = cie();
+    let y: f64 = (0..N).map(|l| c.d50[l] * c.cmf[l][1]).sum();
+    to_display(space, std::array::from_fn(|k| (0..N).map(|l| t[l] * c.d50[l] * c.cmf[l][k]).sum::<f64>() / y))
 }
 
 /// One film or print material with one development, ready for maths.
@@ -190,20 +202,23 @@ impl Material {
 
     /// The film itself on a light table, against the bare light.
     pub fn on_light_table(&self, dyes: V3, space: Space) -> [f32; 3] {
-        let (t, c) = (self.transmittance(dyes), cie());
-        let y: f64 = (0..N).map(|l| c.d50[l] * c.cmf[l][1]).sum();
-        to_display(space, std::array::from_fn(|k| (0..N).map(|l| t[l] * c.d50[l] * c.cmf[l][k]).sum::<f64>() / y)).map(|v| v as f32)
+        on_table(&self.transmittance(dyes), space).map(|v| v as f32)
+    }
+
+    /// The same as a table, to read quickly.
+    pub(crate) fn light_table(&self, space: Space) -> Lut {
+        Lut::build(self, [-0.35; 3], self.amax.map(|a| 1.6 * a + 0.6), |t| on_table(t, space))
     }
 
     fn transmittance(&self, a: V3) -> Spec {
         std::array::from_fn(|l| 10f64.powf(-(self.dmin[l] + (0..self.n).map(|i| a[i] * self.dye[i][l]).sum::<f64>())))
     }
 
-    /// Table A: colour with brightness removed -> layer exposures (4.2). Camera filters are exposure-compensated.
+    /// Table A: colour with brightness removed -> layer exposures (4.2). Camera filters are exposure-compensated by the light that still
+    /// reaches the layers together, so a red filter on colour film does not flood the red layer to make up for the dark blue one.
     pub fn exposure_table(&self, filter: Filter) -> Vec<[f32; 3]> {
         let f = filter.spectrum();
-        let comp = self.sens.iter().map(|s| (dot3(s, &self.balance, &f) / dot3(s, &self.balance, &[1.0; N])).ln()).sum::<f64>();
-        let comp = (comp / self.n as f64).exp();
+        let comp = self.sens.iter().map(|s| dot3(s, &self.balance, &f) / dot3(s, &self.balance, &[1.0; N])).sum::<f64>() / self.n as f64;
         let w: Vec<Spec> = self
             .sens
             .iter()
@@ -375,6 +390,35 @@ impl Printer {
     }
 }
 
+/// A table for a graphics card: values at even steps from `low` to `high`, the first layer changing slowest. `size` in each direction; for film
+/// of one layer only in the first.
+#[derive(Debug, Clone)]
+pub struct Cube {
+    pub size: usize,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub rgb: Vec<[f32; 4]>,
+}
+
+/// From the film's dyes to the picture, for a graphics card. The last cube holds display values, read between points instead of computed, which
+/// near white is off by up to 1 CIEDE2000. Good for a live view; exports use `Finish`.
+#[derive(Debug, Clone)]
+pub enum Positive {
+    Slide(Cube),
+    Print {
+        /// Dyes of the film to log exposure of the paper.
+        log: Cube,
+        /// Added to it: the colours balanced, or as the bare lamp gives them (see `Finish::positive`).
+        balanced: [f32; 3],
+        unbalanced: [f32; 3],
+        /// First and last exposure of `curve`, which gives the paper's dyes.
+        axis: (f32, f32),
+        curve: Vec<[f32; 4]>,
+        /// Dyes of the paper to display values.
+        paper: Cube,
+    },
+}
+
 /// A table over up to three dye amounts, read with tetrahedral interpolation.
 pub struct Lut {
     n: [usize; 3],
@@ -415,6 +459,18 @@ impl Lut {
             scale: std::array::from_fn(|k| if n[k] > 1 { ((n[k] - 1) as f64 / (hi[k] - lo[k])) as f32 } else { 0.0 }),
             data,
         }
+    }
+
+    /// For a graphics card, each value passed through `f`.
+    fn cube(&self, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> Cube {
+        let high = std::array::from_fn(|k| if self.n[k] > 1 { self.lo[k] + (self.n[k] - 1) as f32 / self.scale[k] } else { self.lo[k] + 1.0 });
+        let rgb = self.data.par_iter().map(|v| f(*v)).map(|[r, g, b]| [r, g, b, 0.0]).collect();
+        Cube { size: self.n[0], low: self.lo, high, rgb }
+    }
+
+    /// Light-table colours for a graphics card, see `Material::light_table`.
+    pub(crate) fn colours(&self) -> Cube {
+        self.cube(|c| c.map(|v| v.clamp(0.0, 1.0)))
     }
 
     #[inline]
@@ -546,6 +602,8 @@ const GRAIN: f64 = 0.2;
 /// Everything after the film's dyes: either printing and viewing, or viewing the slide.
 pub struct Finish {
     paper: Option<(Lut, Material, [f32; 3])>,
+    /// Printing exposures that know only the bare lamp, not the film: what a scanner sees before the orange mask is balanced out.
+    unbalanced: [f32; 3],
     /// Dyes of the final material to log10 of the XYZ seen.
     seen: Lut,
     eye: Screen,
@@ -554,7 +612,7 @@ pub struct Finish {
 impl Finish {
     pub fn slide(film: &Material, look: Look) -> Finish {
         let eye = Screen::new(film, look);
-        Finish { paper: None, seen: eye.table(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN)), eye }
+        Finish { paper: None, unbalanced: [0.0; 3], seen: eye.table(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN)), eye }
     }
 
     /// `offset`: per-layer log exposure of the print.
@@ -562,7 +620,11 @@ impl Finish {
         let table = Lut::build(film, [-GRAIN; 3], film.amax.map(|a| a + GRAIN), |t| Printer::log_exposure(&pr.weight, t));
         let eye = Screen::new(&pr.paper, look);
         let seen = eye.table(&pr.paper, [0.0; 3], pr.paper.amax);
-        Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), seen, eye }
+        let lamp = Printer::log_exposure(&pr.weight, &[1.0; N]);
+        let n = pr.paper.n;
+        let shift = (0..n).map(|j| offset[j] + lamp[j]).sum::<f64>() / n as f64;
+        let unbalanced = std::array::from_fn(|j| (shift - lamp[j]) as f32);
+        Finish { paper: Some((table, pr.paper, offset.map(|v| v as f32))), unbalanced, seen, eye }
     }
 
     /// Film dyes to display values.
@@ -572,6 +634,28 @@ impl Finish {
             None => self.show(self.seen.at(a)),
             Some((table, paper, s)) => self.develop_print(paper, s, table.at(a)),
         }
+    }
+
+    pub(crate) fn tables(&self) -> Positive {
+        let seen = self.seen.cube(|v| self.show(v));
+        let Some((table, paper, s)) = &self.paper else { return Positive::Slide(seen) };
+        const POINTS: usize = 512;
+        let axis = ((paper.h0 - 4.0) as f32, (paper.h0 + 4.0) as f32);
+        let dye = |j: usize, h: f32| if j < paper.n { paper.dye_amount(j, paper.p[j].at(h)) } else { 0.0 };
+        let curve = (0..POINTS)
+            .map(|k| axis.0 + (axis.1 - axis.0) * k as f32 / (POINTS - 1) as f32)
+            .map(|h| [dye(0, h), dye(1, h), dye(2, h), 0.0])
+            .collect();
+        Positive::Print { log: table.cube(|v| v), balanced: *s, unbalanced: self.unbalanced, axis, curve, paper: seen }
+    }
+
+    /// The positive on its way: `tune` from the bare lamp's colours (0) to the balanced ones (1), `grown`: share of the paper's dye that is there.
+    /// An illustration; how paper develops is not simulated. Slides are positives already.
+    pub fn positive(&self, a: [f32; 3], tune: f32, grown: f32) -> [f32; 3] {
+        let Some((table, paper, s)) = &self.paper else { return self.at(a) };
+        let h = table.at(a);
+        let dye = |j: usize| paper.dye_amount(j, paper.p[j].at(h[j] + self.unbalanced[j] + (s[j] - self.unbalanced[j]) * tune));
+        self.show(self.seen.at(std::array::from_fn(|j| if j < paper.n { dye(j) * grown } else { 0.0 })))
     }
 
     fn develop_print(&self, paper: &Material, s: &[f32; 3], h: [f32; 3]) -> [f32; 3] {

@@ -1,8 +1,8 @@
 //! The per-image pipeline (4.2 to 4.8) with caches, so a slider only re-runs what it affects (8).
 
 use crate::{
-    bake::{Clouds, Finish, Look, Material, Printer, STOP, Space},
-    blur::gaussian,
+    bake::{Clouds, Finish, Look, Material, Printer, STOP, Space, cdf},
+    blur::{gaussian, sampled},
     chemistry::Lab,
     crystals::{self, Crystals, Emulsion, Latent},
     halo,
@@ -146,6 +146,8 @@ pub struct View<'a> {
     pub y0: usize,
     /// Scene value at which the digital camera clipped.
     pub clip: f32,
+    /// Scene RGB to the channels that clipped.
+    pub channels: [[f32; 3]; 3],
     /// Scene RGB of the light the camera measured.
     pub light: [f32; 3],
     /// Must differ between any two different views.
@@ -173,20 +175,23 @@ pub(crate) struct Bench {
     pub baked: Baked,
     /// Effective log exposure of every layer, on the photo's grid.
     pub layers: Vec<Vec<f32>>,
+    /// Light on every layer after scatter and halation, before development.
+    pub exposure: Vec<Vec<f32>>,
 }
 
-pub(crate) fn bench<'a>(lib: &'a Library, view: View, p: &Params, space: Space) -> Result<(&'a Profile, Bench), String> {
+pub(crate) fn bench<'a>(lib: &'a Library, view: View, p: &Params, space: Space, crystals: bool) -> Result<(&'a Profile, Bench), String> {
     if view.w == 0 || view.h == 0 || view.rgb.len() != view.w * view.h {
         return Err("empty picture".into());
     }
     let film = lib.films.iter().find(|f| f.id == p.film).ok_or_else(|| format!("unknown film {:?}", p.film))?;
     let px = view.px_um_per_mm * p.frame_mm;
     let light = if p.print_light == PrintLight::Camera && !p.neutral_light { view.light } else { [1.0; 3] };
-    let baked = bake(lib, film, p, light, space, true)?;
+    let baked = bake(lib, film, p, light, space, crystals)?;
     // The dye clouds of single crystals will blur the picture later. Leave that part of the film's blur to them.
-    let e = expose(film, &baked, view, p, px, &crystals::cloud(&baked.film, film));
+    let cloud = if crystals { crystals::cloud(&baked.film, film) } else { Vec::new() };
+    let e = expose(film, &baked.table, view, p, px, &cloud);
     let layers = latent(film, &baked.film, &e, view, p, px);
-    Ok((film, Bench { baked, layers }))
+    Ok((film, Bench { baked, layers, exposure: e }))
 }
 
 #[derive(Default)]
@@ -220,7 +225,7 @@ impl Renderer {
         let key = format!("{} {} {px} {:?} {} {} {} {:?}", view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light);
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
-            self.exposure = Some((key.clone(), expose(film, b, view, p, px, &[])));
+            self.exposure = Some((key.clone(), expose(film, &b.table, view, p, px, &[])));
         }
 
         let key = format!("{key} {} {:?} {} {} {} {}", p.development, p.lab, p.ev, p.grain, p.interaction, p.seed);
@@ -244,9 +249,10 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
         return Err("cells must be 0.1 to 20 um, output pixels 0.1 to 1000 um".into());
     }
     let px = view.px_um_per_mm * p.frame_mm;
-    let (film, Bench { baked: b, layers }) = bench(lib, view, p, space)?;
+    let (film, Bench { baked: b, layers, .. }) = bench(lib, view, p, space, true)?;
     let clouds = b.clouds.as_ref().ok_or("no light table")?;
     let emulsion = Emulsion::new(&b.film, film, c.cell_um);
+    let gain = emulsion.balance(clouds, b.film.h0 + STOP * p.ev);
 
     let step = (c.pixel_um / c.cell_um).round().max(1.0) as usize;
     let pixel = step as f64 * c.cell_um;
@@ -263,7 +269,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
     let rgb = crystals::picture(
         &emulsion,
         &Latent { layers: &layers, w: view.w, h: view.h, px },
-        clouds,
+        (clouds, gain),
         &b.finish,
         (nx, ny),
         step,
@@ -289,7 +295,7 @@ pub fn print_for<'a>(lib: &'a Library, film: &Profile, p: &Params) -> Result<Opt
         .ok_or_else(|| format!("no print material for {}", film.name))
 }
 
-fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space, separate: bool) -> Result<Baked, String> {
+pub(crate) fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space, separate: bool) -> Result<Baked, String> {
     let m = if p.lab.by_the_book() {
         Material::new(film, p.development.min(film.developments.len() - 1), p.interaction)?
     } else {
@@ -317,20 +323,23 @@ fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], space: Space
 }
 
 /// Light on each emulsion layer, spread by scatter and halation (4.2, 4.3). `cloud`: blur in um to leave out, per layer.
-fn expose(film: &Profile, b: &Baked, v: View, p: &Params, px: f64, cloud: &[f64]) -> Vec<Vec<f32>> {
+/// `table`: see `Material::exposure_table`.
+pub(crate) fn expose(film: &Profile, table: &[[f32; 3]], v: View, p: &Params, px: f64, cloud: &[f64]) -> Vec<Vec<f32>> {
     let boost = (2f32).powf(p.recover as f32) - 1.0;
     let light = if p.neutral_light { v.light } else { [1.0; 3] };
     let all: Vec<[f32; 3]> = v
         .rgb
         .par_iter()
         .map(|c| {
+            // How full the fullest camera channel was. A red lamp clips long before its scene colour looks bright.
+            let fill = v.channels.iter().map(|m| m[0] * c[0] + m[1] * c[1] + m[2] * c[2]).fold(0.0, f32::max);
             let c: [f32; 3] = std::array::from_fn(|k| c[k].max(0.0) / light[k]);
-            let t = ((c[0].max(c[1]).max(c[2]) / v.clip - 0.6) / 0.4).clamp(0.0, 1.0);
+            let t = ((fill / v.clip - 0.6) / 0.4).clamp(0.0, 1.0);
             let g = 1.0 + boost * (t * t * (3.0 - 2.0 * t)).powi(2);
-            upsample::lookup(&b.table, c.map(|x| x * g))
+            upsample::lookup(table, c.map(|x| x * g))
         })
         .collect();
-    (0..b.film.n)
+    (0..film.layers.len())
         .map(|i| {
             let l = &film.layers[i];
             let e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
@@ -380,7 +389,7 @@ fn latent(film: &Profile, m: &Material, e: &[Vec<f32>], v: View, p: &Params, px:
 /// Development with layer interaction and grain (4.4, 4.5). Returns dye amounts.
 fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f64) -> Vec<Vec<f32>> {
     let m = &b.film;
-    let cloud = film.grain.map_or(0.0, |g| g.cloud_um) / px;
+    let cloud = crystals::cloud(m, film);
     latent(film, m, e, v, p, px)
         .into_iter()
         .enumerate()
@@ -389,7 +398,7 @@ fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f
             let noise = if grain {
                 let mut z: Vec<f32> =
                     (0..v.w * v.h).into_par_iter().map(|k| normal((v.x0 + k % v.w) as u32, (v.y0 + k / v.w) as u32, i as u32, p.seed)).collect();
-                gaussian(&mut z, v.w, v.h, cloud);
+                sampled(&mut z, v.w, v.h, grain_spread(px, cloud[i]));
                 z
             } else {
                 Vec::new()
@@ -406,6 +415,29 @@ fn develop(film: &Profile, b: &Baked, e: &[Vec<f32>], v: View, p: &Params, px: f
                 .collect()
         })
         .collect()
+}
+
+/// Blur, in pixels, that gives white noise the grain's strength in pixels of `px` um: each averages over dye clouds of width `cloud` um, and
+/// neighbours share clouds. Over larger areas the strength stays the published one.
+pub fn grain_spread(px: f64, cloud: f64) -> f64 {
+    let r = cloud.max(1e-3) / px;
+    // Variance left in a pixel's average, per axis.
+    let left = 2.0 * cdf(std::f64::consts::FRAC_1_SQRT_2 / r) - 1.0 - 2.0 * r / std::f64::consts::PI.sqrt() * -(-0.25 / (r * r)).exp_m1();
+    let wide = 0.5 / (std::f64::consts::PI.sqrt() * left.max(1e-9));
+    if wide > 2.0 {
+        return wide;
+    }
+    // Variance left by a sampled Gaussian of width b.
+    let energy = |b: f64| {
+        let (sum, squares) = (1..=10).map(|k| (-0.5 * (k as f64 / b).powi(2)).exp()).fold((1.0, 1.0), |(s, q), w| (s + 2.0 * w, q + 2.0 * w * w));
+        squares / (sum * sum)
+    };
+    let (mut low, mut high) = (0.1, 2.5);
+    for _ in 0..30 {
+        let b = (low + high) / 2.0;
+        if energy(b) > left { low = b } else { high = b }
+    }
+    (low + high) / 2.0
 }
 
 /// Standard normal value fixed to a place on the film, so grain stands still when panning and exports repeat exactly.

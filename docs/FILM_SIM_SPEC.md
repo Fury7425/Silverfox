@@ -322,7 +322,7 @@ One JSON file per material in `profiles/film/` or `profiles/print/`. The app lis
     }
   ],
   "coupling": { "matrix": [[0.15,0.15,0.15],[0.15,0.15,0.15],[0.15,0.15,0.15]], "sigma_um": 12, "spread": 0.3 },
-  "grain": { "cloud_um": 1.5 },
+  "grain": { "count": [1.23, 1.45, 1.62] },
 
   "quality": "sheet",                   // sheet | scans | measured   (shown in the UI)
   "sources": { "curves": "E-4050 p4, digitised", "dye": "estimated from 5207" }
@@ -514,7 +514,7 @@ Re-run only from the first stage a slider affects. Print sliders touch stage 4 o
 ```
 Cargo.toml            workspace
 core/                 engine library: profiles, spectra, tables, render. No UI dependency.
-app/                  GPUI front end
+app/                  egui + wgpu front end
 filmprof/             profile builder and calibration fitting (command line)
 profiles/film, profiles/print
 sources/<film id>/    digitised CSVs and notes
@@ -544,26 +544,23 @@ Crates: `rayon` (parallel rows), `serde` + `serde_json`, `image` (JPEG/PNG/TIFF)
 9. **Loader**: each kind of broken profile gives an error, not a crash.
 10. **All profiles** in the folder load and render a small test image.
 
-## 9. Front end: GPUI
+## 9. Front end: egui on wgpu
 
-**Verdict: workable, with one real limit.** GPUI can display the result, but on Windows it has no documented way to show a texture made by your own GPU code. The `surface()` element is macOS/iOS only in version 0.3.0. So finished pixels go through normal memory as an image. For a preview of about 2 megapixels that is fine. The engine stays in `core` with no GPUI dependency, so the UI could be replaced later. If direct GPU display becomes essential, `egui` with `wgpu` is the simpler fallback.
+**Verdict: workable.** The window, controls and picture are drawn with `egui` (`eframe`), which runs on `wgpu`. The film view has its own shaders there: it zooms from the whole photo to single crystals and follows every slider, which the processor cannot do fast enough (a colour picture of 1000 x 665 takes about 0.3 s after a change to the development, measured 2026-12-20).
 
-Facts checked on 2026-12-16:
+GPUI was the first choice. On Windows its official release has no documented way to show what your own shaders draw, and sending every frame through normal memory defeats the purpose. Decided 2026-12-20.
 
-| Item | Finding |
+Where things live:
+
+| Part | Contents |
 |---|---|
-| `gpui` | 0.3.0 (2026-12-09), Apache-2.0. Pre-1.0, breaking changes expected |
-| `gpui-component` | 1.0.0 (2026-12-14), Apache-2.0, requires exactly `gpui =0.3.0`. Has `slider`, `select`, `switch`, `tab`, `resizable` and `chart` modules |
-| Windows | Runs natively. DirectX 11 is among the listed backends |
-| Showing pixels | `RenderImage::new(frames)` using `image` crate frames, documented as **BGRA**. Then `img(Arc<RenderImage>)` or `Window::paint_image` |
-| Freeing pixels | `Window::drop_image` / `App::drop_image`. Call it on every replaced preview, or GPU memory grows |
-| Files | `App::prompt_for_paths`, `App::prompt_for_new_path`. For drag-and-drop try `on_drop::<ExternalPaths>`; confirm it fires for files |
-| Background work | `cx.background_spawn`, `cx.spawn` |
-| Not documented | Colour management, HDR, bit depth above 8, whether alpha is premultiplied |
+| `core` | The simulation. No window, no graphics card. `Live::picture` is the reference for the film view and the fallback without a graphics card |
+| `core/src/tables.rs` | Plain numbers the shaders need. `Exposed` is slow and changes with the photo and the camera settings, `Tables` is fast and follows the rest |
+| `app` | Window, controls, and all `wgpu` code |
 
-Pin exact versions of both crates and commit `Cargo.lock`.
+A test in `core` puts pixels together from the tables and compares them with `Live::picture`. Exports never use the shaders: they use `Renderer` or `render_crystals`.
 
-First UI task, before anything else: show a generated pure-red image and confirm it is red, not blue. Keep alpha at 255 so premultiplication does not matter.
+Pin exact versions and commit `Cargo.lock`.
 
 **Colour on screen.** Assume nothing is colour-managed. Version 1 shows sRGB, which looks oversaturated on a wide-gamut monitor. Later, read the monitor's ICC profile from Windows and convert the preview. Exports are unaffected.
 
@@ -591,7 +588,7 @@ Save settings as JSON beside the photo or in app data. Never modify the original
 | 2. `filmprof`: digitised CSV to JSON | Portra 400 rebuilt from digitised curves, not Appendix A |
 | 3. Interaction, scatter, halation, grain | Tests 2, 5 and 7 pass |
 | 4. Slide, B&W, cinema | All four films in 6.6 work with no film-specific code; tests 8 to 10 pass |
-| 5. GPUI app | Open, choose film, adjust, export |
+| 5. App (egui + wgpu) | Open, choose film, adjust, export |
 | 6. Film library | Batches from 6.6, each with sources recorded |
 | 7. Calibration fitting | When the user has shot a roll |
 
@@ -609,7 +606,7 @@ Show the user real output pictures after steps 1, 3 and 4. Numbers alone will no
 ## 12. Licences
 
 - **spektrafilm** (Andrea Volpato) is an existing open project doing much of this. Code is GPL-3.0; film profiles are CC BY-SA 4.0. Reading its documentation and comparing results is fine. Copying code makes this app GPL. Using its profiles requires credit and share-alike on those files, plus a conversion step. It is the best cross-check available: run the same image through both.
-- **rgb2spec**: BSD-3-Clause. **gpui**, **gpui-component**: Apache-2.0. **rawler**: LGPL-2.1.
+- **rgb2spec**: BSD-3-Clause. **egui**, **eframe**, **wgpu**: MIT or Apache-2.0. **rawler**: LGPL-2.1.
 - Film names are trademarks. Fine for personal use; get advice before selling an app that uses them.
 
 Reference data to obtain, checking each licence: CIE 1931 2° observer, D50/D55/D65 spectra, ISO 5-3 Status A and M responses, ColorChecker reflectances. The Python `colour-science` package is a good place to look.
@@ -690,7 +687,7 @@ The sheet has no paper-white spectrum. Start with a flat 0.09.
 - Its author's write-up: https://discuss.pixls.us/t/spectral-film-simulations-from-scratch/48209
 - darktable's spektrafilm module, useful for control names and behaviour: https://docs.darktable.org/usermanual/5.8/en/module-reference/processing-modules/spektrafilm/
 - vkdt's film module: https://jo.dreggn.org/vkdt/src/pipe/modules/filmsim/readme.html
-- GPUI: https://docs.rs/gpui/0.3.0/gpui/ and https://docs.rs/gpui-component/1.0.0/gpui_component/
+- egui: https://docs.rs/egui and wgpu: https://docs.rs/wgpu
 - rawler: https://docs.rs/rawler/0.8.0/rawler/
 
 Not verified: the unit of λ in `rgb2spec`'s evaluation code (nm inferred), whether `on_drop::<ExternalPaths>` is the right hook for files, and which other films' sheets contain every curve needed. The halation and interaction formulas in 4.3, 4.4 and 6.4 are this spec's own simplified models, not published ones.

@@ -18,8 +18,6 @@ from scipy.ndimage import gaussian_filter
 from scipy.special import exp1
 from reference import *
 
-DIFFUSION = 1.0         # um, how far oxidised developer travels [inferred: the published MTF curves leave room for about this much]
-COATS = (1.8, 0.8)      # um: crystals above the first are the fast coat, below the second the slow one. The patent films are built this way
 ein = lambda b: np.where(b < 1e-6, b, np.euler_gamma+np.log(np.maximum(b, 1e-300))+exp1(np.maximum(b, 1e-300)))
 
 class Emulsion:
@@ -47,7 +45,7 @@ class Emulsion:
         return out
     def build(s):
         F, cell, s.layers = s.F, s.cell, []; h = F.hh
-        for i, l in enumerate(F.p["developments"][0]["layers"]):
+        for i, l in enumerate(F.done):
             sub = l["sublayers"]; q, n, d = (np.array([u[k] for u in sub]) for k in ("amount", "grains_per_um2", "diameter_um")); f = F.dev(i, h)/F.sub[i][:, 0]; c, fog = F.c[i], F.fog[i]; n = n*s.more[i]
             if F.rev: f, fog = 1-f, 0.0
             coats = []
@@ -87,6 +85,11 @@ class Emulsion:
             s.zero.append(zero)
     def dye(s, i, hn, rng): return s.patch(i, hn, rng)-s.zero[i]
 
+def lab_balance(E, L, grey, rng):
+    """Factors on the light behind the film. level() tunes each layer alone, but paper and eye look through all three at once, which leaves a small steady cast. Like a lab, take it out on a grey card."""
+    w = min(int(1200/E.cell), 2400); F = E.F; light = L.through([E.dye(i, np.full((w, w), grey), rng) for i in range(F.n)]).reshape(-1, L.tab.shape[1]).mean(0)
+    return L.through([np.full((1, 1), v) for v in F.dye(F.neutral(np.full(F.n, grey)))])[0, 0]/light
+
 class Light:
     """Light through the clouds: for each dye combination, the exposure of every paper layer, or the XYZ a viewer gets."""
     N = 28
@@ -120,14 +123,14 @@ def develop(photo, film, paper=None, ev=0.0, cell=1.0, pixel=4.0, area=None, see
     H, W = photo.shape[:2]; px = frame*1000/max(H, W); log(f"film grid {px:.1f} um per photo pixel, {cell:g} um cells, {pixel:g} um per output pixel")
     E = Emulsion(F, cell); hn = latent(F, expose(F, photo), px, ev, cloud=E.cloud()).astype(np.float32); log(f"light and layer interaction done, emulsion ready ({time.time()-t0:.0f} s)")
     x0, y0, w, h = (v*1000 for v in area) if area else (0, 0, W*px, H*px); nx, ny = int(w/pixel), int(h/pixel); block = max(1, 1000//step)
-    L = Light(F, K); jobs = [(j, i) for j in range(0, ny, block) for i in range(0, nx, block)]; out = np.empty((ny, nx, K.n if K else 3), np.float32)
+    L = Light(F, K); gain = lab_balance(E, L, F.h0+.30103*ev, np.random.default_rng(seed)); jobs = [(j, i) for j in range(0, ny, block) for i in range(0, nx, block)]; out = np.empty((ny, nx, K.n if K else 3), np.float32)
     def run(a):
         j, i = a; v = tile(E, L, hn, y0+j*pixel, x0+i*pixel, min(block, ny-j), min(block, nx-i), cell, px, step, np.random.default_rng((seed, j, i))); out[j:j+v.shape[0], i:i+v.shape[1]] = v
     with cf.ThreadPoolExecutor(threads) as pool:            # numpy and scipy let go of Python's lock while they work
         for n, _ in enumerate(pool.map(run, jobs), 1):
             if n % max(1, len(jobs)//10) == 0: log(f"  {100*n//len(jobs)} % ({time.time()-t0:.0f} s)")
     res = np.empty((ny, nx, 3), np.uint8); s = balance(F, K, ev) if K else None
-    def show(a): v = out[a:a+64].astype(float); X = view(K, K.neutral(np.log10(v/L.ref)+s)) if K else v/L.white*WD50; res[a:a+64] = output(X)*255+.5
+    def show(a): v = out[a:a+64].astype(float)*gain; X = view(K, K.neutral(np.log10(v/L.ref)+s)) if K else v/L.white*WD50; res[a:a+64] = output(X)*255+.5
     with cf.ThreadPoolExecutor(threads) as pool: list(pool.map(show, range(0, ny, 64)))
     n = sum(F.sub[i][:, 3].sum()*E.more[i] for i in range(F.n))*w*h; log(f"{n/1e9:.1f} billion crystals, {nx} x {ny} pixels, {time.time()-t0:.0f} s"); return res
 

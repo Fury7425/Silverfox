@@ -17,7 +17,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile
-        run: cargo build --release --all-targets --keep-going --message-format short
+        run: cargo build --release -p silverfox-core --all-targets --keep-going --message-format short
       - name: Keep Cargo.lock
         uses: actions/upload-artifact@v4
         with:
@@ -35,4 +35,30 @@ jobs:
           path: dist
       # After packing, so a failing check still leaves a program to look at.
       - name: Test
-        run: cargo test --release --no-fail-fast -- --nocapture
+        run: cargo test --release -p silverfox-core --no-fail-fast -- --nocapture
+
+  # The window. On its own, so that a fault here never hides the engine's results.
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile
+        run: cargo build --release -p silverfox -p silverfox-core --keep-going --message-format short
+      - name: Pack the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/silverfox.exe, target/release/silverfox-cli.exe, README.md, LICENSES.md dist
+          Copy-Item profiles dist -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silverfox
+          path: dist
+      # Draws with Windows' simulated graphics card and compares with the engine's own pictures.
+      - name: Test
+        run: cargo test --release -p silverfox --no-fail-fast -- --nocapture

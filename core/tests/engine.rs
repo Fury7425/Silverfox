@@ -2,13 +2,14 @@
 
 use serde_json::Value;
 use silverfox_core::{
-    Agitation, Crystals, Filter, Lab, Library, Params, Photo, PrintLight, Profile, Renderer,
-    bake::{self, Finish, Look, Material, Printer, STOP, Screen, Space, encode, finish_direct},
+    Agitation, Crystals, Filter, Lab, Library, Live, Params, Photo, PrintLight, Profile, Renderer, Shot, Show,
+    bake::{self, Cube, Finish, Look, Material, Positive, Printer, STOP, Screen, Space, encode, finish_direct},
     blur::gaussian,
     crystals::Emulsion,
     export, halo,
-    render::{Frame, print_for, render_crystals},
+    render::{Frame, grain_spread, print_for, render_crystals},
     spectra::*,
+    tables::{Exposed, POINTS, ROWS, Tables},
     upsample,
 };
 use std::{fs, path::{Path, PathBuf}};
@@ -165,6 +166,23 @@ fn grain_matches_the_profile() {
     };
     let (a, b) = (noise(5.12), noise(10.24)); // 20 and 40 um pixels, far above the dye cloud size
     assert!((a / b - 2.0).abs() < 0.1, "noise {a} and {b}");
+}
+
+/// A pixel averages over the dye clouds in it. Checked against noise made of clouds on a grid ten times finer.
+#[test]
+fn small_pixels_average_over_clouds() {
+    for (px, cloud) in [(2.0, 1.1), (4.0, 1.1), (6.0, 1.1), (12.0, 1.1), (6.0, 0.15), (0.5, 1.1)] {
+        let b = grain_spread(px, cloud);
+        let (sum, squares) = (1..60).map(|k| (-0.5 * (k as f64 / b).powi(2)).exp()).fold((1.0, 1.0), |(s, q), w| (s + 2.0 * w, q + 2.0 * w * w));
+        let got = squares / (sum * sum);
+        // One axis: cloud profile integrated over the pixel, squared and summed over all places of the cloud.
+        let step = px / 200.0;
+        let n = ((px + 12.0 * cloud) / step) as i64;
+        let bell = |x: f64| (-x * x / (2.0 * cloud * cloud)).exp() / (cloud * std::f64::consts::TAU.sqrt());
+        let seen = |at: f64| (0..200).map(|k| bell(at - (k as f64 + 0.5) * step)).sum::<f64>() * step;
+        let want = (0..n).map(|k| seen(k as f64 * step - 6.0 * cloud).powi(2)).sum::<f64>() * step / px;
+        assert!((got / want - 1.0).abs() < 0.02, "{px} um pixels, {cloud} um clouds: {got:.4}, expected {want:.4}");
+    }
 }
 
 /// Test 6, for every negative film on its default print.
@@ -415,7 +433,17 @@ fn crystals_agree_with_the_fast_engine() {
         // strong, and the print's curve turns it into a shift of the mean that has nothing to do with the two engines agreeing.
         let d = off(&part(1.0, 50.0));
         println!("{id}: crystals and fast engine differ by {d:.2}, in 4 um pixels by {:.2}", off(&a));
-        assert!(d < 3.0, "{id}: {d:.2}");
+        assert!(d < 1.0, "{id}: {d:.2}");
+        // Grain of single crystals against the statistics, in pixels hardly larger than a dye cloud.
+        let quick = Photo::new(250, 250, vec![colour; 250 * 250]);
+        let quick = Renderer::new().render(&l, quick.view(), &Params { frame_mm: 1.0, ..p.clone() }, Space::Srgb).unwrap();
+        let rms = |f: &Frame| {
+            let mean = f.rgb.iter().map(|c| c[1] as f64).sum::<f64>() / f.rgb.len() as f64;
+            (f.rgb.iter().map(|c| (c[1] as f64 - mean).powi(2)).sum::<f64>() / f.rgb.len() as f64).sqrt()
+        };
+        let ratio = rms(&quick) / rms(&a);
+        println!("{id}: grain in 4 um pixels, statistics against crystals: {ratio:.2}");
+        assert!((0.7..1.4).contains(&ratio), "{id}: {ratio:.2}");
         // 0.1 mm is 25 pixels: the same crystals must appear, shifted.
         for y in (0..250).step_by(7) {
             for x in 0..225 {
@@ -528,4 +556,214 @@ fn crop_matches_whole() {
         let (a, b) = (part.rgb[y * 200 + x], whole.rgb[(y + 80) * 400 + x + 100]);
         assert!((0..3).all(|k| (a[k] - b[k]).abs() < 2e-3), "{a:?} against {b:?}");
     }
+}
+
+/// The film at any minute and magnification, against filmprof/live.py on an even grey card: the same crystals, the same averages, the same
+/// pictures.
+#[test]
+fn live_view_matches_python() {
+    let l = lib();
+    let all: Value = serde_json::from_str(&fs::read_to_string(root().join("core/tests/live.json")).unwrap()).unwrap();
+    let list = |v: &Value| -> Vec<f64> { v.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect() };
+    for h in all["hash"].as_array().unwrap() {
+        let v = list(&h["in"]);
+        let got = silverfox_core::live::hashed(v[0] as i32, v[1] as i32, v[2] as u32, v[3] as i32);
+        assert_eq!(got.map(f64::from).to_vec(), list(&h["out"]));
+    }
+    let grey = Photo::new(300, 200, vec![[0.184; 3]; 300 * 200]);
+    let mut wrong = Vec::new();
+    for (id, want) in all["films"].as_object().unwrap() {
+        let v = Live::new(&l, &grey, &Params { recover: 0.0, film: id.clone(), ..Params::default() }).unwrap();
+        let mut near = |a: f64, b: f64, off: f64, what: String| {
+            if (a - b).abs() > off {
+                wrong.push(format!("{id} {what}: {a:.4} against {b:.4}"));
+            }
+        };
+        near(v.life_minutes(), want["life_minutes"].as_f64().unwrap(), 0.01, "life".into());
+
+        let mut found = v.crystals((0.0, 0.0, 2.0, 2.0));
+        let mut expected: Vec<Vec<f64>> = want["crystals"].as_array().unwrap().iter().map(list).collect();
+        found.sort_by(|a, b| (a.id, a.x, a.y).partial_cmp(&(b.id, b.x, b.y)).unwrap());
+        expected.sort_by(|a, b| (a[0], a[1], a[2]).partial_cmp(&(b[0], b[1], b[2])).unwrap());
+        assert_eq!(found.len(), expected.len(), "{id}: crystals between 0 and 2 um");
+        let mut other = 0;
+        for (c, e) in found.iter().zip(&expected) {
+            assert_eq!(c.id as f64, e[0], "{id}");
+            assert!((c.x - e[1]).abs() < 1e-3 && (c.y - e[2]).abs() < 1e-3 && (c.diameter - e[4]).abs() < 1e-3, "{id}: {c:?} against {e:?}");
+            // A photon more or less, or a crystal that just misses its six, can come from rounding.
+            other += usize::from((c.photons - e[5]).abs() > 1.0 + 0.01 * e[5] || c.start.is_some() != (e[6] >= 0.0));
+        }
+        assert!(other <= 2 + found.len() / 100, "{id}: {other} of {} crystals behave differently", found.len());
+
+        let middle = (v.frame_um.0 / 2.0, v.frame_um.1 / 2.0);
+        let first = v.stages[0].to;
+        for s in want["steps"].as_array().unwrap() {
+            let run = s["run"].as_f64().unwrap();
+            let m = v.at(run * first, middle);
+            for (k, (dev, area)) in list(&s["development"]).iter().zip(list(&s["silver_area"])).enumerate() {
+                near(m.development[k] as f64, *dev, 0.01, format!("development at {run}, layer {k}"));
+                near(m.silver[k] as f64, area, 0.02 + 0.01 * area, format!("silver at {run}, layer {k}"));
+                near(m.held_back[k] as f64, s["held_back_stops"][k].as_f64().unwrap(), 0.03, format!("held back at {run}, layer {k}"));
+            }
+        }
+        for q in want["pictures"].as_array().unwrap() {
+            let n = |k: usize| q[k].as_f64().unwrap();
+            let minute = if n(0) < 1.0 { n(0) * first } else { first + n(1) * (v.minutes() - first) };
+            let show = if q[5].as_bool().unwrap() { Show::Cut } else { Show::Film };
+            let shot = Shot { show, minute, view: Some((middle.0, middle.1, n(4))), size: (320, 180), bleached: n(2) as f32, fixed: n(3) as f32, ..Shot::default() };
+            let f = v.picture(&shot);
+            assert!(f.rgb.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{id}: {shot:?}");
+            for (c, want) in list(&q[6]).iter().enumerate() {
+                let mean = f.rgb.iter().map(|p| p[c] as f64).sum::<f64>() / f.rgb.len() as f64;
+                near(mean, *want, 0.02, format!("picture {:?}, colour {c}", &q.as_array().unwrap()[..6]));
+            }
+        }
+        // A scan and a print of the finished film, and one layer alone.
+        for (show, layer) in [(Show::Positive { tune: 0.0, grown: 1.0 }, None), (Show::Positive { tune: 1.0, grown: 1.0 }, None), (Show::Film, Some(0))] {
+            let f = v.picture(&Shot { show, layer, minute: v.minutes(), view: Some((0.0, 0.0, 60.0)), size: (160, 100), fixed: 1.0, ..Shot::default() });
+            assert!(f.rgb.iter().flatten().all(|v| (0.0..=1.0).contains(v)), "{id}: {show:?}");
+        }
+    }
+    // Published pushes come without a time; the minutes are worked out, and the view still ends on the published curve.
+    for (id, pushes) in all["pushes"].as_object().unwrap() {
+        for q in pushes.as_array().unwrap() {
+            let (dev, want) = (q["development"].as_u64().unwrap() as usize, q["minutes"].as_f64().unwrap());
+            let v = Live::new(&l, &flat(0.184, 64), &Params { development: dev, ..quiet(id) }).unwrap();
+            let minutes = v.stages[0].to;
+            assert!(v.about && (minutes - want).abs() < 0.03 * want, "{id} {}: {minutes} against {want} min", q["name"]);
+            let m = Material::new(l.find(id).unwrap(), dev, 1.0).unwrap();
+            let end = v.at(v.minutes(), (18000.0, 18000.0)).density;
+            for i in 0..m.n {
+                let engine = m.dye_amount(i, m.p[i].at(m.h0 as f32));
+                assert!((end[i] - engine).abs() < 0.06 + 0.05 * engine, "{id} {} layer {i}: {} against {engine}", q["name"], end[i]);
+            }
+        }
+    }
+    assert!(Live::new(&l, &flat(0.184, 64), &quiet("kodak_kodachrome_64")).is_err());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Long development and steep print film amplify any cast between the two engines.
+#[test]
+fn crystals_stay_neutral_when_pushed() {
+    let l = lib();
+    for (id, minutes) in [("kodak_vision3_500t", 4.5), ("kodak_ultramax_400", 4.88)] {
+        let p = Params { film: id.into(), frame_mm: 4.0, grain: 0.0, lab: Lab { minutes: Some(minutes), ..Lab::default() }, ..Params::default() };
+        let photo = flat(0.184, 64);
+        let fast = Renderer::new().render(&l, photo.view(), &p, Space::Srgb).unwrap().rgb[0];
+        let c = Crystals { area_mm: Some([1.0, 1.0, 1.0, 1.0]), pixel_um: 50.0, ..Crystals::default() };
+        let f = render_crystals(&l, photo.view(), &p, Space::Srgb, &c, &|_| ()).unwrap().0;
+        let mean: [f32; 3] = std::array::from_fn(|k| encode(f.rgb.iter().map(|c| bake::decode(c[k] as f64)).sum::<f64>() / f.rgb.len() as f64) as f32);
+        let d = delta_e(screen_lab(mean), screen_lab(fast));
+        println!("{id} at {minutes} min: crystals and fast engine differ by {d:.2}");
+        assert!(d < 1.0, "{id}: {d:.2}, {mean:?} against {fast:?}");
+    }
+}
+
+/// A pixel put together from the graphics card's tables, the way its program does it, against the picture of the reference.
+#[test]
+fn tables_rebuild_the_live_picture() {
+    let l = lib();
+    let blend = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t) };
+    // Between points, as a texture is read.
+    let cube = |c: &Cube, d: [f32; 3]| -> [f32; 3] {
+        let n: [usize; 3] = if c.rgb.len() == c.size { [c.size, 1, 1] } else { [c.size; 3] };
+        let t: [f32; 3] = std::array::from_fn(|k| ((d[k] - c.low[k]) / (c.high[k] - c.low[k])).clamp(0.0, 1.0) * (n[k] - 1) as f32);
+        let mut out = [0f32; 3];
+        for corner in 0..8 {
+            let (mut place, mut weight) = (0, 1.0);
+            for k in 0..3 {
+                let (i, f) = (t[k] as usize, t[k].fract());
+                let up = corner >> k & 1;
+                weight *= if up == 1 { f } else { 1.0 - f };
+                place = place * n[k] + (i + up).min(n[k] - 1);
+            }
+            (0..3).for_each(|k| out[k] += weight * c.rgb[place][k]);
+        }
+        out
+    };
+    let line = |a: &[[f32; 4]], axis: (f32, f32), x: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|i| {
+            let t = ((x[i] - axis.0) / (axis.1 - axis.0)).clamp(0.0, 1.0) * (POINTS - 1) as f32;
+            let k = (t as usize).min(POINTS - 2);
+            a[k][i] + (a[k + 1][i] - a[k][i]) * (t - k as f32)
+        })
+    };
+    let mut wrong = Vec::new();
+    let films = [("kodak_portra_400", 0), ("kodak_portra_800", 2), ("kodak_vision3_500t", 0), ("kodak_tri_x_400", 0), ("fujifilm_velvia_100", 0), ("kodak_kodachrome_64", 0)];
+    for (id, development) in films {
+        for colour in [[0.184f32; 3], [0.6, 0.25, 0.06], [0.01, 0.02, 0.05]] {
+            let p = Params { development, ev: 0.5, recover: 0.0, ..quiet(id) };
+            let photo = Photo::new(60, 40, vec![colour; 2400]);
+            let start = std::time::Instant::now();
+            let e = Exposed::new(&l, &photo, &p).unwrap();
+            let between = start.elapsed();
+            let t = Tables::new(&l, &e, &p).unwrap();
+            println!("{id}: exposed in {between:.1?}, tables in {:.1?}", start.elapsed() - between);
+            let x = e.light[0].map(|v| v + t.ev_log);
+            let step = |k: usize| -> ([f32; 3], [f32; 3]) {
+                let row = |r: usize| &t.curves[(k * ROWS + r) * POINTS..][..POINTS];
+                let first = line(row(0), t.axis, x);
+                let left = std::array::from_fn(|i| x[i] - (0..3).map(|j| t.matrix[k][i][j] * first[j]).sum::<f32>());
+                (line(row(1), t.axis, left), line(row(3), t.axis, left))
+            };
+            let finished: [f32; 3] = {
+                let dev = step(10).0;
+                std::array::from_fn(|i| if i >= t.layers { 0.0 } else if t.slide { (t.amax[i] - dev[i]).max(0.0) } else { dev[i].min(t.amax[i]) })
+            };
+            let mut near = |what: &str, got: [f32; 3], want: [f32; 3]| {
+                if (0..3).any(|k| (got[k] - want[k]).abs() > 0.025) {
+                    wrong.push(format!("{id} {colour:?} {what}: {got:.3?} against {want:.3?}"));
+                }
+            };
+
+            // The finished picture, also for film whose development cannot be followed.
+            let positive = match &t.positive {
+                Positive::Slide(c) => cube(c, finished),
+                Positive::Print { log, balanced, axis, curve, paper, .. } => {
+                    let h = cube(log, finished);
+                    cube(paper, line(curve, *axis, std::array::from_fn(|k| h[k] + balanced[k])))
+                }
+            };
+            near("positive", positive, Renderer::new().render(&l, photo.view(), &p, Space::Srgb).unwrap().rgb[820]);
+            assert_eq!(t.watchable, id != "kodak_kodachrome_64");
+            if !t.watchable {
+                continue;
+            }
+
+            let v = Live::new(&l, &photo, &p).unwrap();
+            let shot = Shot { size: (60, 40), ..Shot::default() };
+            // Half-way through the fourth tenth of the (first) development, before the bleach: dye, black silver and pale salt.
+            let run = 0.35;
+            let (a, b) = (step(3), step(4));
+            let (dev, silver) = (blend(a.0, b.0, 0.5), blend(a.1, b.1, 0.5));
+            let dye = if t.slide { [0.0; 3] } else { dev };
+            let lamp = 1.0 + (t.lamp - 1.0) * if t.slide { 0.0 } else { run };
+            let lit = |d: [f32; 3], lamp: f32| cube(&t.film, d).map(|c| c.powf(2.2) * lamp).map(|c| (c / (1.0 + (c - 0.8).max(0.0))).powf(1.0 / 2.2));
+            let (cream, soot) = ([0.96, 0.94, 0.89], [0.08f32; 3]);
+            let mut spots = [soot, soot, soot, lit(dye, lamp)];
+            let mut part = [0.0, 0.0, 0.0, 1.0f32];
+            for i in (0..t.layers).rev() {
+                let clear = (-(if t.layers == 3 { 0.17 } else { 0.34 }) * (t.area[i] - silver[i]).max(0.0)).exp();
+                let open = if t.dyed { (-silver[i]).exp() } else { 1.0 };
+                for j in i + 1..4 {
+                    part[i] += part[j] * (1.0 - open);
+                    part[j] *= open;
+                    spots[j] = blend(cream, spots[j], clear);
+                }
+                spots[i] = blend(cream, soot, clear.sqrt());
+            }
+            let film = std::array::from_fn(|c| (0..4).map(|j| part[j] * spots[j][c].powf(2.2)).sum::<f32>().min(1.0).powf(1.0 / 2.2));
+            near("development", film, v.picture(&Shot { minute: run as f64 * t.minutes, ..shot }).rgb[820]);
+            let minute = t.minutes + t.second_minutes;
+            near("finished film", lit(finished, t.lamp), v.picture(&Shot { minute, bleached: 1.0, fixed: 1.0, ..shot }).rgb[820]);
+            if let Positive::Print { log, unbalanced, axis, curve, paper, .. } = &t.positive {
+                let h = cube(log, finished);
+                let raw = cube(paper, line(curve, *axis, std::array::from_fn(|k| h[k] + unbalanced[k])).map(|d| d * 0.5));
+                near("raw scan", raw, v.picture(&Shot { minute, show: Show::Positive { tune: 0.0, grown: 0.5 }, ..shot }).rgb[820]);
+            }
+            assert_eq!(t.classes.len(), t.classes.iter().map(|c| c.id).collect::<std::collections::BTreeSet<_>>().len(), "{id}: crystal classes need different hashes");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

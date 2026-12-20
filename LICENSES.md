@@ -10,6 +10,6 @@
 
 **Method**: the RGB-to-spectrum step follows Jakob and Hanika, *A Low-Dimensional Function Space for Efficient Spectral Upsampling* (2019), with our own solver.
 
-**Libraries**: rawler (LGPL-2.1), image, rayon, rustfft, serde, serde_json (MIT or Apache-2.0). rawler's LGPL sets conditions if Silverfox is ever distributed as closed source.
+**Libraries**: rawler (LGPL-2.1), image, rayon, rustfft, serde, serde_json (MIT or Apache-2.0). The window: egui, eframe, wgpu, half, rfd (MIT or Apache-2.0, some also Zlib), bytemuck. Its letters are Windows' own fonts Bahnschrift and Malgun Gothic, read from the computer and not shipped. rawler's LGPL sets conditions if Silverfox is ever distributed as closed source.
 
 Film names are trademarks of their owners and only say which material a profile imitates.

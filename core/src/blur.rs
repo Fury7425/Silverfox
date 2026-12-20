@@ -4,9 +4,13 @@ use rayon::prelude::*;
 
 /// Blur in place. Below 0.3 px it would do nothing visible, so it is skipped.
 pub fn gaussian(a: &mut Vec<f32>, w: usize, h: usize, sigma: f64) {
-    if sigma < 0.3 {
-        return;
+    if sigma >= 0.3 {
+        sampled(a, w, h, sigma);
     }
+}
+
+/// The same for any width.
+pub(crate) fn sampled(a: &mut Vec<f32>, w: usize, h: usize, sigma: f64) {
     rows(a, w, sigma);
     let mut t = transpose(a, w, h);
     rows(&mut t, h, sigma);

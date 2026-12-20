@@ -41,6 +41,8 @@ pub struct Photo {
     y0: usize,
     /// Scene value where the camera clipped.
     pub clip: f32,
+    /// Scene RGB to the channels that clipped: the file's own colour space, or the camera's sensor.
+    channels: [[f32; 3]; 3],
     /// Scene colour of the light the camera measured. (1,1,1) for finished pictures, which are already corrected.
     pub light: [f32; 3],
     pub raw: bool,
@@ -64,7 +66,7 @@ pub fn is_supported(path: &Path) -> bool {
 impl Photo {
     pub fn new(w: usize, h: usize, rgb: Vec<[f32; 3]>) -> Photo {
         assert_eq!(rgb.len(), w * h);
-        Photo { w, h, rgb, full: w.max(h), x0: 0, y0: 0, clip: 1.0, light: [1.0; 3], raw: false, id: new_id() }
+        Photo { w, h, rgb, full: w.max(h), x0: 0, y0: 0, clip: 1.0, channels: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], light: [1.0; 3], raw: false, id: new_id() }
     }
 
     pub fn load(path: &Path) -> Result<Photo, String> {
@@ -86,6 +88,7 @@ impl Photo {
             x0: self.x0,
             y0: self.y0,
             clip: self.clip,
+            channels: self.channels,
             light: self.light,
             id: self.id,
         }
@@ -193,7 +196,11 @@ fn load_image(path: &Path) -> Result<Photo, String> {
         curve[i] + (curve[i + 1] - curve[i]) * (t - i as f32)
     };
     let rgb = im.into_raw().par_chunks_exact(3).map(|c| transform(&m, [linear(c[0]), linear(c[1]), linear(c[2])])).collect();
-    Ok(Photo::new(w, h, rgb))
+    Ok(Photo { channels: single(&inv(&m)), ..Photo::new(w, h, rgb) })
+}
+
+fn single(m: &M3) -> [[f32; 3]; 3] {
+    m.map(|r| r.map(|v| v as f32))
 }
 
 #[inline]
@@ -214,8 +221,8 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
     let pixels = RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(text)?;
 
     let gain = MID / RAW_MID;
-    let (w, h, rgb, light) = match pixels {
-        Intermediate::Monochrome(p) => (p.width, p.height, p.data.par_iter().map(|v| [(*v as f64 * gain) as f32; 3]).collect(), [1.0; 3]),
+    let (w, h, rgb, light, channels) = match pixels {
+        Intermediate::Monochrome(p) => (p.width, p.height, p.data.par_iter().map(|v| [(*v as f64 * gain) as f32; 3]).collect(), [1.0; 3], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
         Intermediate::FourColor(_) => return Err("cameras with four sensor colours are not supported".into()),
         Intermediate::ThreeColor(p) => {
             let find = [Illuminant::D65, Illuminant::D55, Illuminant::D50, Illuminant::D75, Illuminant::Daylight, Illuminant::FineWeather, Illuminant::Flash, Illuminant::C, Illuminant::B, Illuminant::A];
@@ -239,11 +246,14 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
                 [1.0; 3]
             };
             let rgb = p.data.par_iter().map(|c| transform(&m, rebuild_highlights(*c, wb)).map(|v| v * gain as f32)).collect();
-            (p.width, p.height, rgb, light)
+            // Undo the white balance as well: the sensor clips before it.
+            let back = inv(&m);
+            let channels: M3 = std::array::from_fn(|i| back[i].map(|v| v / wb[i]));
+            (p.width, p.height, rgb, light, single(&channels))
         }
     };
     let turn = meta.exif.orientation.map_or(raw.orientation, rawler::Orientation::from_u16);
-    let photo = Photo { clip: gain as f32, light, raw: true, ..Photo::new(w, h, rgb) };
+    let photo = Photo { clip: gain as f32, channels, light, raw: true, ..Photo::new(w, h, rgb) };
     Ok(photo.oriented(turn.to_flips()))
 }
 

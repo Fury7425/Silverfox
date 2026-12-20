@@ -143,6 +143,8 @@ def write_baths():
     from common import save
     for f in sorted((ROOT/"profiles/film").glob("*.json")):
         p = json.loads(f.read_text("utf-8")); p["baths"] = baths(p); save("film", p); print(f"{p['id']:26s}", ", ".join(f"{b['name']} {b['minutes']:g} min at {b['celsius']:g} C" for b in p["baths"]) or "none: this process was never done at home")
+    from crystal_counts import FILE, put
+    if FILE.exists(): put()
 
 if __name__ == "__main__":
     import sys

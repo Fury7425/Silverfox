@@ -454,7 +454,7 @@
   "crystals": "inferred: flat crystals, sizes from the published curve at 6 photons per crystal, counts from the grain"
  },
  "grain": {
-  "cloud_um": 1.5
+  "count": [1.06]
  },
  "baths": [
   {

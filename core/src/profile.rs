@@ -169,9 +169,11 @@ fn one() -> f64 {
     1.0
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Grain {
-    pub cloud_um: f64,
+    /// Crystals per layer relative to `grains_per_um2`, as the crystal-by-crystal simulation needs them. Found by filmprof/crystal_counts.py.
+    #[serde(default)]
+    pub count: Vec<f64>,
 }
 
 impl Profile {
@@ -235,7 +237,7 @@ impl Profile {
         if self.base.is_some_and(|b| !in_range(b.thickness_um, 1.0, 10000.0) || !in_range(b.index, 1.01, 4.0)) {
             return fail("base thickness or index out of range".into());
         }
-        if self.grain.is_some_and(|g| !in_range(g.cloud_um, 0.0, 1000.0)) {
+        if self.grain.as_ref().is_some_and(|g| g.count.iter().any(|v| !in_range(*v, 0.01, 100.0))) {
             return fail("grain values out of range".into());
         }
         if self.developments.is_empty() {

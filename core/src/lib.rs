@@ -7,14 +7,17 @@ pub mod chemistry;
 pub mod crystals;
 pub mod export;
 pub mod halo;
+pub mod live;
 pub mod microscope;
 pub mod photo;
 pub mod profile;
 pub mod render;
 pub mod spectra;
+pub mod tables;
 pub mod upsample;
 
 pub use photo::Photo;
+pub use live::{Live, Shot, Show};
 pub use profile::{Library, Profile};
 pub use chemistry::{Agitation, Lab};
 pub use crystals::Crystals;

@@ -64,9 +64,12 @@ impl Optics<'_> {
                 let f = i as f64 / PER_CYCLE;
                 let v = if f >= f1 {
                     m[n - 1] * (-fall * (f - f1)).exp()
+                } else if f < self.cycles[0] {
+                    // Below the first measurement like any smooth blur. A straight line there would veil the whole picture around lamps.
+                    1.0 - (1.0 - m[0]) * (f / self.cycles[0]).powi(2)
                 } else {
                     let k = self.cycles.partition_point(|c| *c <= f);
-                    let (f0, m0) = if k == 0 { (0.0, 1.0) } else { (self.cycles[k - 1], m[k - 1]) };
+                    let (f0, m0) = (self.cycles[k - 1], m[k - 1]);
                     m0 + (m[k] - m0) * (f - f0) / (self.cycles[k] - f0)
                 };
                 v as f32

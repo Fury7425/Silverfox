@@ -316,6 +316,25 @@ impl<'a> Emulsion<'a> {
         out
     }
 
+    /// Factors on the light behind the film. `level` tunes each layer alone, but paper and eye look through all three at once, which leaves a
+    /// small steady cast. Like a lab, take it out on a grey card; `grey`: the card's log exposure.
+    pub fn balance(&self, clouds: &Clouds, grey: f64) -> [f32; 3] {
+        let w = ((1200.0 / self.cell) as usize).clamp(1, 2400);
+        let even = vec![grey as f32; w * w];
+        let dyes: Vec<Vec<f32>> = (0..self.m.n).into_par_iter().map(|i| self.dye(i, &even, w, (0, 0), 2000)).collect();
+        let sum = (0..w)
+            .into_par_iter()
+            .map(|y| {
+                (y * w..(y + 1) * w).fold([0f64; 3], |s, k| {
+                    let l = clouds.light(std::array::from_fn(|i| dyes.get(i).map_or(0.0, |d| d[k])));
+                    std::array::from_fn(|c| s[c] + l[c] as f64)
+                })
+            })
+            .reduce(|| [0f64; 3], |a, b| std::array::from_fn(|c| a[c] + b[c]));
+        let plain = clouds.light(std::array::from_fn(|i| if i < self.m.n { self.m.dye_amount(i, self.m.p[i].at(grey as f32)) } else { 0.0 }));
+        std::array::from_fn(|c| if sum[c] > 0.0 { (plain[c] as f64 * (w * w) as f64 / sum[c]) as f32 } else { 1.0 })
+    }
+
     /// Crystals in this much film, developed or not.
     pub fn count(&self, area_um2: f64) -> f64 {
         (0..self.m.n).map(|i| self.more[i] * self.m.emulsions[i].iter().map(|s| s.grains_per_um2.unwrap_or(0.0)).sum::<f64>()).sum::<f64>() * area_um2
@@ -358,12 +377,12 @@ impl Latent<'_> {
 }
 
 /// A picture of `size` pixels, each `step` cells wide. `first`: its first cell, counted from the photo's corner; `frame`: the photo's corner in
-/// cells from the corner of the whole frame. `progress` gets the finished share.
+/// cells from the corner of the whole frame. `gain`: see `Emulsion::balance`. `progress` gets the finished share.
 #[allow(clippy::too_many_arguments)]
 pub fn picture(
     e: &Emulsion,
     latent: &Latent,
-    clouds: &Clouds,
+    (clouds, gain): (&Clouds, [f32; 3]),
     finish: &Finish,
     size: (usize, usize),
     step: usize,
@@ -397,8 +416,8 @@ pub fn picture(
                         }
                     }
                 }
-                let share = 1.0 / (step * step) as f32;
-                sum.iter().map(|s| finish.from_light(s.map(|v| v * share))).collect()
+                let share = gain.map(|g| g / (step * step) as f32);
+                sum.iter().map(|s| finish.from_light(std::array::from_fn(|c| s[c] * share[c]))).collect()
             })
             .collect();
         for (t, tile) in tiles.iter().enumerate() {
@@ -429,6 +448,12 @@ fn split(m: &Material, i: usize, diffusion: f64) -> Vec<(Vec<&Sublayer>, f64, f6
             (sel, q, ((mean / 4.0).powi(2) + diffusion * diffusion).sqrt())
         })
         .collect()
+}
+
+/// The coats of a layer that have crystals: which (fast, middle, slow), their dye, and the width of their dye clouds in um.
+pub(crate) fn coats(m: &Material, film: &Profile, i: usize) -> Vec<(usize, f64, f64)> {
+    let which = |s: &Sublayer| if m.n == 3 { COATS.iter().position(|(above, _)| size(s) > *above).unwrap_or(2) } else { 0 };
+    split(m, i, diffusion(m, film)).into_iter().map(|(sel, dye, sigma)| (which(sel[0]), dye, sigma)).collect()
 }
 
 /// Mean blur by the dye clouds of each layer, um.

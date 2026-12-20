@@ -3,7 +3,7 @@
 
 use crate::{
     Photo,
-    bake::Space,
+    bake::{STOP, Space},
     crystals::{self, COATS, Emulsion, Latent, at_cell, mix, poisson, size},
     profile::Library,
     render::{Frame, Params, Renderer, bench},
@@ -11,12 +11,12 @@ use crate::{
 
 /// Photons that make a crystal developable, and the mean number at which half the crystals of an emulsion are.
 const THRESHOLD: f32 = 6.0;
-const HALF: f64 = 0.816_821; // log10, see CENTRE in filmprof/crystals.py
+pub(crate) const HALF: f64 = 0.816_821; // log10, see CENTRE in filmprof/crystals.py
 /// Size variation within one emulsion.
-const SPREAD: f64 = 0.30;
+pub(crate) const SPREAD: f64 = 0.30;
 /// Heights above the base of the fast, middle and slow coat of the blue, green and red layers, um: order and gelatin amounts of
 /// sample 101 in US 6,696,232, scaled to its measured 24.2 um.
-const DEPTH: [[(f64, f64); 3]; 3] =
+pub(crate) const DEPTH: [[(f64, f64); 3]; 3] =
     [[(20.1, 21.9), (17.1, 20.1), (17.1, 20.1)], [(14.4, 16.2), (12.0, 14.4), (10.3, 12.0)], [(7.6, 9.5), (5.7, 7.6), (3.2, 5.7)]];
 const LIGHT: [[f32; 3]; 3] = [[0.235, 0.431, 1.0], [0.235, 0.902, 0.471], [1.0, 0.235, 0.275]];
 
@@ -64,7 +64,7 @@ pub fn look(lib: &Library, photo: &Photo, p: &Params, at: (f64, f64)) -> Result<
     };
     let ((x0, x1, cx), (y0, y1, cy)) = (cut(at.0, photo.w), cut(at.1, photo.h));
     let part = photo.crop(x0, y0, x1 - x0, y1 - y0);
-    let (film, b) = bench(lib, part.view(), p, Space::Srgb)?;
+    let (film, b) = bench(lib, part.view(), p, Space::Srgb, true)?;
     let m = &b.baked.film;
     let clouds = b.baked.clouds.as_ref().ok_or("no light table")?;
     let latent = Latent { layers: &b.layers, w: part.w, h: part.h, px };
@@ -72,10 +72,11 @@ pub fn look(lib: &Library, photo: &Photo, p: &Params, at: (f64, f64)) -> Result<
 
     let coarse = Emulsion::new(m, film, 1.0);
     let fine = Emulsion::tuned(m, film, 0.25, coarse.tuning());
+    let gain = coarse.balance(clouds, m.h0 + STOP * p.ev);
     let print = |e: &Emulsion, wide: f64, cell: f64, step: usize| {
         let n = (wide / cell) as usize / step;
         let first = |o: f64| ((o - wide / 2.0) / cell).round() as i64;
-        let rgb = crystals::picture(e, &latent, clouds, &b.baked.finish, (n, n), step, (first(ox), first(oy)), (0, 0), p.seed as u64, &|_| ());
+        let rgb = crystals::picture(e, &latent, (clouds, gain), &b.baked.finish, (n, n), step, (first(ox), first(oy)), (0, 0), p.seed as u64, &|_| ());
         enlarge(&rgb, n)
     };
     let mut tiles = vec![preview(lib, photo, p, (cx, cy))?, print(&coarse, 600.0, 1.0, 2), print(&fine, 90.0, 0.25, 1)];
@@ -257,7 +258,7 @@ fn cut_through(all: &[Crystal], layers: usize, thick: bool) -> Vec<[f32; 3]> {
 }
 
 /// Flat crystals' thickness for a diameter, um: US 6,696,232, tables I to V.
-fn thickness(d: f64) -> f64 {
+pub(crate) fn thickness(d: f64) -> f64 {
     const T: [(f64, f64); 5] = [(0.05, 0.04), (0.55, 0.08), (0.66, 0.12), (1.2, 0.125), (2.6, 0.13)];
     let k = T.iter().position(|(x, _)| d < *x).unwrap_or(T.len());
     if k == 0 {
