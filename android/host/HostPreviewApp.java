@@ -506,7 +506,7 @@ public final class HostPreviewApp extends JFrame {
         ctrlScroll.setBorder(BorderFactory.createEmptyBorder());
         rootPanel.add(ctrlScroll, BorderLayout.EAST);
 
-        setContentView(rootPanel);
+        setContentPane(rootPanel);
     }
 
     private static void addLeft(JPanel parent, java.awt.Component c) {

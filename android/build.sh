@@ -15,7 +15,7 @@ BUILD_TOOLS_VERSION="35.0.0"
 COMPILE_SDK="35"
 TARGET_SDK="35"
 MIN_SDK="26"
-REQUIRED_NDK_MAJOR="29"
+NDK_VERSION="29.0.14206865"
 
 die() {
     echo "ERROR: $*" >&2
@@ -121,7 +121,7 @@ fi
 # ---- 3. Verify NDK r29 ARM64 libsilverfox_mobile.so (required, no mock/stub) ----
 SO_PATH="${SILVERFOX_SO:-$REPO_ROOT/target/aarch64-linux-android/release/libsilverfox_mobile.so}"
 if [[ ! -f "$SO_PATH" || ! -s "$SO_PATH" ]]; then
-    die "Actual ARM64 native library required at $SO_PATH (build target aarch64-linux-android with Android NDK r${REQUIRED_NDK_MAJOR} or set SILVERFOX_SO)."
+    die "Actual ARM64 native library required at $SO_PATH (build target aarch64-linux-android with Android NDK $NDK_VERSION or set SILVERFOX_SO)."
 fi
 
 # Verify ELF64 little-endian shared object (ET_DYN=0x0003) for AArch64 (EM_AARCH64=0x00b7)
@@ -130,23 +130,27 @@ if [[ "${ELF_HEADER:0:12}" != "7f454c460201" || "${ELF_HEADER:32:8}" != "0300b70
     die "Native library $SO_PATH is not an ARM64 (AArch64) ELF64 shared library (header=${ELF_HEADER})."
 fi
 
-if command -v readelf >/dev/null 2>&1; then
-    DYNSYMS="$(readelf -Ws "$SO_PATH" 2>/dev/null || true)"
-    if ! grep -q "Java_org_silverfox_mobile_Native_catalog" <<<"$DYNSYMS" && ! grep -q "JNI_OnLoad" <<<"$DYNSYMS"; then
-        die "Native library $SO_PATH does not export Java_org_silverfox_mobile_Native_catalog or JNI_OnLoad."
-    fi
-    if ! grep -q "Java_org_silverfox_mobile_Native_render" <<<"$DYNSYMS" && ! grep -q "JNI_OnLoad" <<<"$DYNSYMS"; then
-        die "Native library $SO_PATH does not export Java_org_silverfox_mobile_Native_render or JNI_OnLoad."
-    fi
-fi
-
-# If ANDROID_NDK_HOME is provided, confirm it matches pinned NDK r29
-if [[ -n "${ANDROID_NDK_HOME:-}" && -f "$ANDROID_NDK_HOME/source.properties" ]]; then
-    NDK_REV="$(awk -F= '/^Pkg\.Revision/ {gsub(/[[:space:]]/, "", $2); print $2}' "$ANDROID_NDK_HOME/source.properties")"
-    if [[ -n "$NDK_REV" && "$NDK_REV" != "${REQUIRED_NDK_MAJOR}."* ]]; then
-        die "ANDROID_NDK_HOME points to NDK $NDK_REV, expected NDK r${REQUIRED_NDK_MAJOR}."
-    fi
-fi
+NDK_ROOT="${ANDROID_NDK_HOME:-$SDK_ROOT/ndk/$NDK_VERSION}"
+[[ -f "$NDK_ROOT/source.properties" ]] || die_blocker "Install Android NDK $NDK_VERSION after accepting the SDK terms."
+NDK_REV="$(awk -F= '/^Pkg\.Revision/ {gsub(/[[:space:]]/, "", $2); print $2}' "$NDK_ROOT/source.properties")"
+[[ "$NDK_REV" == "$NDK_VERSION" ]] || die "Expected NDK $NDK_VERSION, found $NDK_REV."
+READELF=""
+for candidate in "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
+    if [[ -x "$candidate" ]]; then READELF="$candidate"; break; fi
+done
+[[ -n "$READELF" ]] || die "NDK llvm-readelf is required to verify the native library."
+DYNSYMS="$(LC_ALL=C "$READELF" --wide --dyn-syms "$SO_PATH")"
+for entry in catalog render; do
+    awk -v sym="Java_org_silverfox_mobile_Native_$entry" \
+        '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" && $8 == sym { found=1 } END { exit !found }' \
+        <<<"$DYNSYMS" || die "The native library must define Java_org_silverfox_mobile_Native_$entry."
+done
+PHDRS="$(LC_ALL=C "$READELF" --wide --program-headers "$SO_PATH")"
+mapfile -t LOAD_ALIGN < <(awk '$1 == "LOAD" { print $NF }' <<<"$PHDRS")
+(( ${#LOAD_ALIGN[@]} > 0 )) || die "No ELF LOAD segments found."
+for align in "${LOAD_ALIGN[@]}"; do
+    [[ "$align" =~ ^0x[0-9a-fA-F]+$ ]] && (( align >= 16384 )) || die "ELF LOAD alignment $align is below 16 KiB."
+done
 echo "Using ARM64 native library: $SO_PATH"
 
 # ---- 4. Clean build dir & stage profiles + changelog + licenses + SHA-256 manifest ----
@@ -222,7 +226,7 @@ done < <(find "$ANDROID_DIR/src" "$BUILD_DIR/gen" -type f -name '*.java' | LC_AL
     -target 8 \
     -encoding UTF-8 \
     -Xlint:-options \
-    -classpath "$ANDROID_JAR" \
+    -bootclasspath "$ANDROID_JAR" \
     -d "$BUILD_DIR/classes" \
     "${JAVA_SOURCES[@]}"
 
@@ -258,14 +262,14 @@ cp "$SO_PATH" "$BUILD_DIR/apk-overlay/lib/arm64-v8a/libsilverfox_mobile.so"
 # ---- 10. Signing keystore OUTSIDE tracked repository + apksigner ----
 KEYSTORE="${SILVERFOX_KEYSTORE:-${XDG_DATA_HOME:-$HOME/.local/share}/silverfox-android/debug.keystore}"
 KEY_ALIAS="${SILVERFOX_KEY_ALIAS:-silverfox-debug}"
-KS_PASS="${SILVERFOX_KS_PASS:-android}"
-KEY_PASS="${SILVERFOX_KEY_PASS:-$KS_PASS}"
+export KS_PASS="${SILVERFOX_KS_PASS:-android}"
+export KEY_PASS="${SILVERFOX_KEY_PASS:-$KS_PASS}"
 
 KEYSTORE_DIR="$(dirname "$KEYSTORE")"
-mkdir -p "$KEYSTORE_DIR"
-chmod 700 "$KEYSTORE_DIR" || true
-KEYSTORE_CANON="$(cd "$KEYSTORE_DIR" && pwd)/$(basename "$KEYSTORE")"
-REPO_CANON="$(cd "$REPO_ROOT" && pwd)"
+mkdir -p -m 700 "$KEYSTORE_DIR"
+[[ ! -L "$KEYSTORE" ]] || die "Signing keystore must not be a symbolic link."
+KEYSTORE_CANON="$(cd "$KEYSTORE_DIR" && pwd -P)/$(basename "$KEYSTORE")"
+REPO_CANON="$(cd "$REPO_ROOT" && pwd -P)"
 if [[ "$KEYSTORE_CANON" == "$REPO_CANON"/* ]]; then
     die "Signing keystore must be stored outside the tracked repository: $KEYSTORE_CANON"
 fi
@@ -275,8 +279,8 @@ if [[ ! -f "$KEYSTORE" ]]; then
     "$KEYTOOL" -genkeypair \
         -v \
         -keystore "$KEYSTORE" \
-        -storepass "$KS_PASS" \
-        -keypass "$KEY_PASS" \
+        -storepass:env KS_PASS \
+        -keypass:env KEY_PASS \
         -alias "$KEY_ALIAS" \
         -keyalg RSA \
         -keysize 2048 \
@@ -288,11 +292,12 @@ fi
 JAVA_HOME="$JDK17_HOME" "$APKSIGNER" sign \
     --ks "$KEYSTORE" \
     --ks-key-alias "$KEY_ALIAS" \
-    --ks-pass "pass:$KS_PASS" \
-    --key-pass "pass:$KEY_PASS" \
+    --ks-pass env:KS_PASS \
+    --key-pass env:KEY_PASS \
     --out "$OUT_APK" \
     "$BUILD_DIR/aligned.apk"
 
+"$ZIPALIGN" -c -P 16 4 "$OUT_APK"
 JAVA_HOME="$JDK17_HOME" "$APKSIGNER" verify --verbose "$OUT_APK"
 
 echo "Built and signed APK: $OUT_APK"

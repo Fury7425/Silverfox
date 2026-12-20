@@ -1,4 +1,4 @@
-# Silverfox Android (Astra Plain-Framework UI)
+# Silverfox Android
 
 Offline-only Android application for Silverfox built directly with the Android SDK and plain Java framework APIs (no Gradle, no AndroidX, no third-party dependencies).
 
@@ -16,9 +16,16 @@ Offline-only Android application for Silverfox built directly with the Android S
 Prerequisites:
 - Pinned **JDK 17** (`JAVA_HOME` or `SILVERFOX_JDK17`) compiling Java 8 bytecode
 - **Android SDK** (`ANDROID_SDK_ROOT`) with **Platform 35** and **Build-Tools 35.0.0** installed after explicit human acceptance of Android SDK license terms (`$ANDROID_SDK_ROOT/licenses/android-sdk-license` — never auto-accepted or bypassed by `build.sh`)
-- Actual **NDK r29 ARM64** `libsilverfox_mobile.so` at `target/aarch64-linux-android/release/libsilverfox_mobile.so` (or via `SILVERFOX_SO=/path/to/libsilverfox_mobile.so`)
+- **NDK r29** (`29.0.14206865`) and **Rust 1.95.0**, with an actual ARM64 `libsilverfox_mobile.so` at `target/aarch64-linux-android/release/libsilverfox_mobile.so` (or via `SILVERFOX_SO`)
+
+On a Linux x86-64 build machine, after reviewing and accepting the SDK terms yourself, install `platforms;android-35`, `build-tools;35.0.0`, and `ndk;29.0.14206865` in `ANDROID_SDK_ROOT`. With the JDK and Rust toolchain available:
 
 ```sh
+rustup target add --toolchain 1.95.0 aarch64-linux-android
+export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/29.0.14206865"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false \
+  cargo +1.95.0 build --release --locked -p silverfox-mobile --lib --target aarch64-linux-android
 ./android/build.sh
 ```
 
@@ -29,6 +36,7 @@ Output: `android/build/Silverfox-debug.apk` (16 KiB page-aligned via `zipalign -
 Tests the production `org.silverfox.mobile.Native` JNI bridge against a synthetic generated PNG in both `statistical` and `crystal` modes plus wire error handling (no mock runtime):
 
 ```sh
+CARGO_BUILD_JOBS=1 cargo +1.95.0 build --release --locked -p silverfox-mobile
 javac -source 8 -target 8 -d /tmp/sf-smoke \
   android/src/org/silverfox/mobile/Native.java \
   android/tests/HostSmoke.java
@@ -52,3 +60,9 @@ javac -source 8 -target 8 -d /tmp/sf-host \
 
 java -Djava.library.path=target/release -cp /tmp/sf-host HostPreviewApp profiles
 ```
+
+## Scope and limits
+
+The mobile build accepts finished JPEG and PNG images only (20 MiB, 6 megapixels, 8192 pixels per dimension). RAW/DNG needs separate mobile decoder and device validation; the desktop default RAW support is unchanged. Development is a 1024 px maximum full-image preview. Crystal inspection is an exportable **central 1 × 1 mm** crop with **4 µm output pixels** (250 × 250), not a full-frame crystal render. High-resolution inputs temporarily require full-image decode and linear-light buffers before downsampling; ARM64 memory and latency must be measured on-device.
+
+Silverfox models its own film-stock profiles and simulates layer exposure, halation, and development. This is independent of AaronFilm: no original camera capture, proprietary film-stock equivalence, full 14.7-billion-crystal claim, or custom inverted-wavelength stock. The bundled profile data and source notices are exposed in-app; local debug builds are not a grant to redistribute the app.

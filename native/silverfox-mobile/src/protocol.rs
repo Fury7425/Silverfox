@@ -172,7 +172,8 @@ impl<'de> Deserialize<'de> for RequiredNullableString {
             }
         }
 
-        deserializer.deserialize_option(Visitor)
+        // Unlike deserialize_option, this cannot turn Serde's missing-field sentinel into null.
+        deserializer.deserialize_any(Visitor)
     }
 }
 
