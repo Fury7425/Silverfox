@@ -2,7 +2,7 @@
 
 Simulates photographic film physically: scene light as spectra, exposure of each emulsion layer, light scatter and halation, development with layer interaction, grain, dyes, printing and viewing. No LUTs, no filters. The full design is in [docs/FILM_SIM_SPEC.md](docs/FILM_SIM_SPEC.md).
 
-The engine and a command-line program exist. The desktop app does not yet.
+Open a photo in the Silverfox desktop app (`silverfox`), or use `silverfox-cli` from a terminal. See [Linux on x86_64](#linux-on-x86_64) for the native build and download instructions.
 
 ## Use
 
@@ -16,7 +16,7 @@ silverfox-cli microscope photo.nef out.jpg --film kodak_portra_400 --at 0.5,0.5
 silverfox-cli live photo.nef out.jpg --film kodak_portra_400 --at 0.5,0.5 --wide 48 --minute 2
 ```
 
-Run it next to the `profiles` folder. Without arguments it prints all options. `list` shows every film's developers and their published times.
+Run these commands from the folder containing `profiles/`, or add `--profiles /path/to/profiles`. Without arguments the command-line program prints all options. `list` shows every film's developers and their published times.
 
 `--crystals` develops every crystal of the film instead of using their statistics. It takes minutes.
 
@@ -151,9 +151,52 @@ Silver weight is never an input. The films come out at about 2 to 13 g/m2 (Super
 
 Not built yet: scene light chosen by the user (4.1), viewing under anything but D50, crystal counting at extreme enlargement (4.5), and the calibration fitting in section 7.
 
+## Linux on x86_64
+
+The command-line program runs without a display or graphics driver. The desktop app has a few extra requirements.
+
+- An X11 or Wayland session. On Ubuntu, X11 also needs `libxkbcommon-x11-0`.
+- A graphics driver with compute shader and storage buffer support. Use the Vulkan loader (`libvulkan1` on Ubuntu) and the Vulkan driver for your GPU. An OpenGL-only setup may fail to draw the film.
+- For open and save dialogs, `xdg-desktop-portal` with a file chooser for your desktop (such as `xdg-desktop-portal-gtk`). If the portal is unavailable, the app tries `zenity`.
+
+### From GitHub Actions
+
+Download the `silverfox-linux-x86_64` artifact from a Linux workflow run. Unzip it, then run these commands in the folder containing the tar file.
+
+```sh
+tar -xf silverfox-linux-x86_64.tar
+cd silverfox-linux-x86_64
+./silverfox-cli list
+./silverfox
+```
+
+Keep `profiles/` with the two programs. The build uses Ubuntu 24.04 and may need a newer glibc than your distribution provides. If so, build from source.
+
+### From source
+
+Install current stable Rust and Cargo with [rustup](https://rustup.rs/). On Ubuntu 24.04, these commands install the build tools and libraries.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libfontconfig-dev libwayland-dev libx11-dev libxkbcommon-dev
+```
+
+Build and run from the repository root so both programs can find the included film and print profiles.
+
+```sh
+cargo build --release --workspace
+./target/release/silverfox-cli list
+./target/release/silverfox
+```
+
+To open a photo directly, run `./target/release/silverfox /path/to/photo.nef`. For just the command-line program, build with `cargo build --release -p silverfox-core --bin silverfox-cli`.
+
+The Linux workflow runs `cargo test --release --workspace` with Mesa's software Vulkan driver available. The shader comparison skips itself if it cannot get a graphics adapter. These headless checks do not exercise the desktop window, file dialogs or your GPU driver.
+
 ## Develop
 
-- `core/`: the engine (Rust). `cargo test --release` runs the checks from section 8 of the spec. GitHub Actions builds the Windows program.
+- `core/`: the engine and command-line program (Rust). `cargo test --release -p silverfox-core` runs the checks from section 8 of the spec.
+- `app/`: the desktop app (egui on wgpu). GitHub Actions builds both programs for Windows and Linux x86_64.
 - `filmprof/`: builds the profiles (Python with numpy, scipy, Pillow). `from_spektrafilm.py`, `from_sheets.py` and `scan_profile.py` write `profiles/`, `make_data.py` writes the CIE table. `from_sheets.py`, `measured.py` and `colour_sheets.py` need the PDFs, which are not in the repo.
 - `filmprof/measured.py` and `filmprof/colour_sheets.py`: digitise sharpness, grain, density, sensitivity and dyes from the colour sheets. `filmprof/crystals.py` turns them into crystals.
 - `filmprof/fidelity.py`: scores every film against its published measurements. `filmprof/chart.py`: against the real colour chart.
