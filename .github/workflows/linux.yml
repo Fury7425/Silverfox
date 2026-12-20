@@ -1,0 +1,55 @@
+name: Linux
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies and Mesa's software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libfontconfig-dev libwayland-dev libx11-dev libxkbcommon-dev \
+            libvulkan1 mesa-vulkan-drivers
+      - run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile
+        run: cargo build --locked --release --workspace --keep-going --message-format short
+      # Keep both programs executable when GitHub zips the artifact.
+      - name: Pack the app and command-line program
+        run: |
+          mkdir silverfox-linux-x86_64
+          cp target/release/silverfox target/release/silverfox-cli README.md LICENSES.md silverfox-linux-x86_64/
+          cp -R profiles silverfox-linux-x86_64/
+          tar -cf silverfox-linux-x86_64.tar silverfox-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silverfox-linux-x86_64
+          path: silverfox-linux-x86_64.tar
+          if-no-files-found: error
+      - name: Check the packed film and print profiles
+        run: |
+          tar -xf silverfox-linux-x86_64.tar -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/silverfox-linux-x86_64"
+          test -x ./silverfox
+          ./silverfox-cli list > list.txt
+          grep -w kodak_portra_400 list.txt
+          grep -w generic_lab_scan list.txt
+      - name: Test
+        run: |
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          export WGPU_BACKEND=vulkan
+          set -o pipefail
+          cargo test --locked --release --workspace --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/silverfox-tests.log"
+          grep -E '^Comparing on .* \(Vulkan\)$' "$RUNNER_TEMP/silverfox-tests.log"
