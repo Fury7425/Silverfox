@@ -755,13 +755,19 @@ mod tests {
     #[test]
     fn draws_what_the_engine_draws() {
         use crate::moment::moment;
-        use eframe::egui_wgpu::{RendererOptions, WgpuConfiguration};
+        use eframe::egui_wgpu::RendererOptions;
         use silverfox_core::{Library, Live, Params, Photo, live};
-        let made = pollster::block_on(RenderState::create(&WgpuConfiguration::default(), &wgpu::Instance::default(), None, RendererOptions::default()));
-        let Ok(state) = made else {
-            eprintln!("no graphics card, not even a simulated one: nothing compared");
-            return;
+        let config = crate::native_options().wgpu_options;
+        let instance = pollster::block_on(config.wgpu_setup.new_instance());
+        let state = match pollster::block_on(RenderState::create(&config, &instance, None, RendererOptions::default())) {
+            Ok(state) => state,
+            Err(e) => {
+                eprintln!("no graphics card, nothing compared: {e}");
+                return;
+            }
         };
+        let adapter = state.adapter.get_info();
+        eprintln!("Comparing on {} ({:?})", adapter.name, adapter.backend);
         // Makes every shader and pipeline; wgpu panics if anything does not fit.
         crate::skin::install(&state);
         let mut film = Film::new(&state);
