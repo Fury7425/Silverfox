@@ -3,7 +3,7 @@
 
 use crate::{
     Photo,
-    bake::{STOP, Space},
+    bake::Space,
     crystals::{self, COATS, Emulsion, Latent, at_cell, mix, poisson, size},
     profile::Library,
     render::{Frame, Params, Renderer, bench},
@@ -72,7 +72,7 @@ pub fn look(lib: &Library, photo: &Photo, p: &Params, at: (f64, f64)) -> Result<
 
     let coarse = Emulsion::new(m, film, 1.0);
     let fine = Emulsion::tuned(m, film, 0.25, coarse.tuning());
-    let gain = coarse.balance(clouds, m.h0 + STOP * p.ev);
+    let gain = coarse.balance(clouds, b.baked.grey);
     let print = |e: &Emulsion, wide: f64, cell: f64, step: usize| {
         let n = (wide / cell) as usize / step;
         let first = |o: f64| ((o - wide / 2.0) / cell).round() as i64;

@@ -86,9 +86,9 @@ class Emulsion:
     def dye(s, i, hn, rng): return s.patch(i, hn, rng)-s.zero[i]
 
 def lab_balance(E, L, grey, rng):
-    """Factors on the light behind the film. level() tunes each layer alone, but paper and eye look through all three at once, which leaves a small steady cast. Like a lab, take it out on a grey card."""
-    w = min(int(1200/E.cell), 2400); F = E.F; light = L.through([E.dye(i, np.full((w, w), grey), rng) for i in range(F.n)]).reshape(-1, L.tab.shape[1]).mean(0)
-    return L.through([np.full((1, 1), v) for v in F.dye(F.neutral(np.full(F.n, grey)))])[0, 0]/light
+    """Factors on the light behind the film. level() tunes each layer alone, but paper and eye look through all three at once, which leaves a small steady cast. Like a lab, take it out on a grey card. grey: the log exposure at which each layer develops on it, uneven where film and light do not match."""
+    w = min(int(1200/E.cell), 2400); F = E.F; light = L.through([E.dye(i, np.full((w, w), grey[i]), rng) for i in range(F.n)]).reshape(-1, L.tab.shape[1]).mean(0)
+    return L.through([np.full((1, 1), v) for v in F.dye(F.neutral(np.asarray(grey)))])[0, 0]/light
 
 class Light:
     """Light through the clouds: for each dye combination, the exposure of every paper layer, or the XYZ a viewer gets."""
@@ -123,7 +123,7 @@ def develop(photo, film, paper=None, ev=0.0, cell=1.0, pixel=4.0, area=None, see
     H, W = photo.shape[:2]; px = frame*1000/max(H, W); log(f"film grid {px:.1f} um per photo pixel, {cell:g} um cells, {pixel:g} um per output pixel")
     E = Emulsion(F, cell); hn = latent(F, expose(F, photo), px, ev, cloud=E.cloud()).astype(np.float32); log(f"light and layer interaction done, emulsion ready ({time.time()-t0:.0f} s)")
     x0, y0, w, h = (v*1000 for v in area) if area else (0, 0, W*px, H*px); nx, ny = int(w/pixel), int(h/pixel); block = max(1, 1000//step)
-    L = Light(F, K); gain = lab_balance(E, L, F.h0+.30103*ev, np.random.default_rng(seed)); jobs = [(j, i) for j in range(0, ny, block) for i in range(0, nx, block)]; out = np.empty((ny, nx, K.n if K else 3), np.float32)
+    L = Light(F, K); gain = lab_balance(E, L, latent(F, expose(F, np.full((1, 1, 3), MID)), None, ev)[0, 0], np.random.default_rng(seed)); jobs = [(j, i) for j in range(0, ny, block) for i in range(0, nx, block)]; out = np.empty((ny, nx, K.n if K else 3), np.float32)
     def run(a):
         j, i = a; v = tile(E, L, hn, y0+j*pixel, x0+i*pixel, min(block, ny-j), min(block, nx-i), cell, px, step, np.random.default_rng((seed, j, i))); out[j:j+v.shape[0], i:i+v.shape[1]] = v
     with cf.ThreadPoolExecutor(threads) as pool:            # numpy and scipy let go of Python's lock while they work

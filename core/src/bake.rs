@@ -190,13 +190,19 @@ impl Material {
 
     /// Log exposures of a uniform patch to dye amounts, layer interaction included.
     pub fn develop(&self, h: V3) -> V3 {
+        let e = self.effective(h);
+        std::array::from_fn(|i| if i < self.n { self.dye_amount(i, self.p[i].at(e[i] as f32)) as f64 } else { 0.0 })
+    }
+
+    /// Log exposures of a uniform patch to those at which each layer effectively develops, the others holding it back.
+    pub fn effective(&self, h: V3) -> V3 {
         let p0: V3 = std::array::from_fn(|j| if j < self.n { self.p[j].at(h[j] as f32) as f64 } else { 0.0 });
         std::array::from_fn(|i| {
             if i >= self.n {
                 return 0.0;
             }
             let red = h[i] - (0..self.n).map(|j| self.m[i][j] * p0[j]).sum::<f64>();
-            self.dye_amount(i, self.p[i].at(self.eff[i].at(red as f32))) as f64
+            self.eff[i].at(red as f32) as f64
         })
     }
 
@@ -233,8 +239,13 @@ impl Material {
 
     /// Dyes of an 18.4% grey card lit by `light` (scene RGB), `ev` stops over.
     pub fn grey_card(&self, table: &[[f32; 3]], light: [f32; 3], ev: f64) -> V3 {
+        self.develop(self.card_light(table, light, ev))
+    }
+
+    /// Log exposures of a grey card. Uneven where film and light do not match, such as tungsten film in daylight.
+    pub fn card_light(&self, table: &[[f32; 3]], light: [f32; 3], ev: f64) -> V3 {
         let e = upsample::lookup(table, light);
-        self.develop(std::array::from_fn(|i| (e[i].max(1e-6) as f64).log10() + self.h0 + STOP * ev))
+        std::array::from_fn(|i| (e[i].max(1e-6) as f64).log10() + self.h0 + STOP * ev)
     }
 }
 
@@ -401,7 +412,7 @@ pub struct Cube {
 }
 
 /// From the film's dyes to the picture, for a graphics card. The last cube holds display values, read between points instead of computed, which
-/// near white is off by up to 1 CIEDE2000. Good for a live view; exports use `Finish`.
+/// near white is off by about 1 CIEDE2000. Good for a live view; exports use `Finish`.
 #[derive(Debug, Clone)]
 pub enum Positive {
     Slide(Cube),

@@ -9,6 +9,7 @@ use crate::{
     bake::{Clouds, Finish, GRID, LO, Material, STEP, cdf},
     blur::gaussian,
     profile::{Profile, Sublayer},
+    spectra::V3,
 };
 use rayon::prelude::*;
 
@@ -317,11 +318,11 @@ impl<'a> Emulsion<'a> {
     }
 
     /// Factors on the light behind the film. `level` tunes each layer alone, but paper and eye look through all three at once, which leaves a
-    /// small steady cast. Like a lab, take it out on a grey card; `grey`: the card's log exposure.
-    pub fn balance(&self, clouds: &Clouds, grey: f64) -> [f32; 3] {
+    /// small steady cast. Like a lab, take it out on a grey card; `grey`: the log exposure at which each layer
+    /// develops on it.
+    pub fn balance(&self, clouds: &Clouds, grey: V3) -> [f32; 3] {
         let w = ((1200.0 / self.cell) as usize).clamp(1, 2400);
-        let even = vec![grey as f32; w * w];
-        let dyes: Vec<Vec<f32>> = (0..self.m.n).into_par_iter().map(|i| self.dye(i, &even, w, (0, 0), 2000)).collect();
+        let dyes: Vec<Vec<f32>> = (0..self.m.n).into_par_iter().map(|i| self.dye(i, &vec![grey[i] as f32; w * w], w, (0, 0), 2000)).collect();
         let sum = (0..w)
             .into_par_iter()
             .map(|y| {
@@ -331,7 +332,7 @@ impl<'a> Emulsion<'a> {
                 })
             })
             .reduce(|| [0f64; 3], |a, b| std::array::from_fn(|c| a[c] + b[c]));
-        let plain = clouds.light(std::array::from_fn(|i| if i < self.m.n { self.m.dye_amount(i, self.m.p[i].at(grey as f32)) } else { 0.0 }));
+        let plain = clouds.light(std::array::from_fn(|i| if i < self.m.n { self.m.dye_amount(i, self.m.p[i].at(grey[i] as f32)) } else { 0.0 }));
         std::array::from_fn(|c| if sum[c] > 0.0 { (plain[c] as f64 * (w * w) as f64 / sum[c]) as f32 } else { 1.0 })
     }
 

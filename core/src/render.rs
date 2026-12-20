@@ -7,7 +7,7 @@ use crate::{
     crystals::{self, Crystals, Emulsion, Latent},
     halo,
     profile::{Library, Polarity, Profile},
-    spectra::{MID, N, Spec, nm, planck},
+    spectra::{MID, N, Spec, V3, nm, planck},
     upsample,
 };
 use rayon::prelude::*;
@@ -168,6 +168,8 @@ pub(crate) struct Baked {
     pub finish: Finish,
     /// Only for developing crystal by crystal.
     pub clouds: Option<Clouds>,
+    /// Log exposure at which each layer develops on the grey card, as this photo was exposed.
+    pub grey: V3,
 }
 
 /// A film exposed and ready to be developed crystal by crystal.
@@ -252,7 +254,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
     let (film, Bench { baked: b, layers, .. }) = bench(lib, view, p, space, true)?;
     let clouds = b.clouds.as_ref().ok_or("no light table")?;
     let emulsion = Emulsion::new(&b.film, film, c.cell_um);
-    let gain = emulsion.balance(clouds, b.film.h0 + STOP * p.ev);
+    let gain = emulsion.balance(clouds, b.grey);
 
     let step = (c.pixel_um / c.cell_um).round().max(1.0) as usize;
     let pixel = step as f64 * c.cell_um;
@@ -303,23 +305,24 @@ pub(crate) fn bake(lib: &Library, film: &Profile, p: &Params, light: [f32; 3], s
     };
     let table = m.exposure_table(p.filter);
     let look = Look { glare: p.glare, black: p.black, space };
+    // The card is photographed without the camera filter, so the filter's effect stays in the picture.
+    let plain = if p.filter == Filter::None { None } else { Some(m.exposure_table(Filter::None)) };
+    let card = |ev: f64| {
+        if p.print_light == PrintLight::Film { [m.h0 + STOP * ev; 3] } else { m.card_light(plain.as_ref().unwrap_or(&table), light, ev) }
+    };
+    let grey = m.effective(card(p.ev));
     let (finish, clouds) = match print_for(lib, film, p)? {
         None => (Finish::slide(&m, look), separate.then(|| Clouds::new(&m, None, look))),
         Some(q) => {
             let paper = Material::new(q, p.grade.min(q.developments.len() - 1), 0.0)?;
             // More yellow or magenta light filtering makes a negative print less yellow or magenta.
             let pr = Printer::new(&m, paper, -p.yellow, -p.magenta, p.glare);
-            // The card is photographed without the camera filter, so the filter's effect stays in the picture.
-            let plain = if p.filter == Filter::None { table.clone() } else { m.exposure_table(Filter::None) };
-            let card = |ev: f64| {
-                if p.print_light == PrintLight::Film { m.develop([m.h0 + STOP * ev; 3]) } else { m.grey_card(&plain, light, ev) }
-            };
-            let s = pr.balance(&m, card(0.0), card(if p.auto_print { p.ev } else { 0.0 }));
+            let s = pr.balance(&m, m.develop(card(0.0)), m.develop(card(if p.auto_print { p.ev } else { 0.0 })));
             let clouds = separate.then(|| Clouds::new(&m, Some(&pr), look));
             (Finish::print(&m, pr, s.map(|v| v - STOP * p.brightness), look), clouds)
         }
     };
-    Ok(Baked { film: m, table, finish, clouds })
+    Ok(Baked { film: m, table, finish, clouds, grey })
 }
 
 /// Light on each emulsion layer, spread by scatter and halation (4.2, 4.3). `cloud`: blur in um to leave out, per layer.

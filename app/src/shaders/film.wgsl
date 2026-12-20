@@ -264,7 +264,8 @@ fn cloud(i: u32, n: u32, side: bool) -> Cloud {
 @vertex fn cloud_cut(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Cloud { return cloud(i, n, true); }
 struct Coats { @location(0) top: vec4f, @location(1) middle: vec4f, @location(2) low: vec4f }
 @fragment fn cloud_dye(v: Cloud) -> Coats {
-    var c = vec4f(0.); c[v.layer] = v.strength * exp(-.5 * dot(v.v, v.v)); let none = vec4f(0.);
+    // Not c[v.layer] = ...: the shader compiler that Windows comes with cannot write to a place it only learns while running.
+    let none = vec4f(0.); let w = v.strength * exp(-.5 * dot(v.v, v.v)); let c = select(none, vec4f(w), vec4<bool>(v.layer == 0u, v.layer == 1u, v.layer == 2u, false));
     return Coats(select(none, c, v.coat == 0u), select(none, c, v.coat == 1u), select(none, c, v.coat == 2u));
 }
 // Factor that brings the clouds to the engine's average over this view: one pixel.
@@ -286,7 +287,7 @@ struct Grain { @builtin(position) at: vec4f, @location(0) v: vec2f, @location(1)
     if (s.flags.y == 1u && g.life.x > s.bath.x) { silver = s.moment.z; }
     o.v = corner(i) * 1.12; o.k = vec4f(silver, smoothstep(2., 9., g.life.y * s.more.y), r / pitch, g.life.z); o.speck = .5 * vec2f(cos(t * 3.), sin(t * 3.)); var p = o.v * r;
     if (side) { o.speck.y = 0.; p.y = o.v.y * max(select(.065, .03, g.place.w < .55), pitch * 1.1); } else { p = vec2f(cos(t) * p.x - sin(t) * p.y, sin(t) * p.x + cos(t) * p.y); }
-    var tint = vec3f(.9, .9, .92); if (s.flags.x == 3u) { var tints = array<vec3f, 3>(vec3f(.36, .5, 1.), vec3f(.3, .8, .45), vec3f(1., .36, .36)); tint = tints[c.ids.y]; }
+    var tint = vec3f(.9, .9, .92); if (s.flags.x == 3u) { tint = select(select(vec3f(1., .36, .36), vec3f(.3, .8, .45), c.ids.y == 1u), vec3f(.36, .5, 1.), c.ids.y == 0u); }
     o.ink = vec4f(tint, c.draw.y); o.at = vec4f((placed(g, side) + p) / (s.view.zw * .5), 0., 1.); return o;
 }
 fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43758.5453); }

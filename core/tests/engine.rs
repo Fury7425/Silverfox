@@ -647,7 +647,7 @@ fn live_view_matches_python() {
 #[test]
 fn crystals_stay_neutral_when_pushed() {
     let l = lib();
-    for (id, minutes) in [("kodak_vision3_500t", 4.5), ("kodak_ultramax_400", 4.88)] {
+    for (id, minutes) in [("kodak_vision3_500t", 4.5), ("kodak_vision3_200t", 4.5), ("kodak_ultramax_400", 4.88)] {
         let p = Params { film: id.into(), frame_mm: 4.0, grain: 0.0, lab: Lab { minutes: Some(minutes), ..Lab::default() }, ..Params::default() };
         let photo = flat(0.184, 64);
         let fast = Renderer::new().render(&l, photo.view(), &p, Space::Srgb).unwrap().rgb[0];
@@ -725,7 +725,10 @@ fn tables_rebuild_the_live_picture() {
                     cube(paper, line(curve, *axis, std::array::from_fn(|k| h[k] + balanced[k])))
                 }
             };
-            near("positive", positive, Renderer::new().render(&l, photo.view(), &p, Space::Srgb).unwrap().rgb[820]);
+            // Read between table points, saturated colours near the screen's limits are a little off.
+            let exact = Renderer::new().render(&l, photo.view(), &p, Space::Srgb).unwrap().rgb[820];
+            let off = delta_e(screen_lab(positive), screen_lab(exact));
+            assert!(off < 2.0, "{id} {colour:?} positive: {off:.2}, {positive:?} against {exact:?}");
             assert_eq!(t.watchable, id != "kodak_kodachrome_64");
             if !t.watchable {
                 continue;
