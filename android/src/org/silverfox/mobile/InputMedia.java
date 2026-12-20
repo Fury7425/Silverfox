@@ -1,0 +1,289 @@
+package org.silverfox.mobile;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Locale;
+import java.util.UUID;
+
+/**
+ * Validates and copies user-selected JPEG/PNG images into an app-private cache directory
+ * with a strict 20 MiB stream cap and explicit RAW/DNG rejection.
+ *
+ * <p>Pure Java 8 so both Android SAF and the host Swing fallback share identical validation.
+ */
+public final class InputMedia {
+    public static final long MAX_INPUT_BYTES = 20L * 1024L * 1024L;
+    private static final int BUFFER_SIZE = 32 * 1024;
+
+    private static final String[] RAW_EXTENSIONS = new String[]{
+            ".dng", ".nef", ".nrw", ".arw", ".cr2", ".cr3", ".raf",
+            ".rw2", ".orf", ".pef", ".srw", ".3fr", ".iiq", ".tif", ".tiff"
+    };
+
+    private InputMedia() {
+    }
+
+    public enum ErrorKind {
+        RAW_NOT_SUPPORTED,
+        FORMAT_NOT_SUPPORTED,
+        TOO_LARGE,
+        IO_ERROR
+    }
+
+    public static final class MediaException extends IOException {
+        public final ErrorKind kind;
+
+        public MediaException(ErrorKind kind, String detail) {
+            super(detail);
+            this.kind = kind;
+        }
+
+        public MediaException(ErrorKind kind, String detail, Throwable cause) {
+            super(detail, cause);
+            this.kind = kind;
+        }
+    }
+
+    public static final class StagedInput {
+        public final File file;
+        public final String displayName;
+        public final String formatExtension;
+        public final long bytes;
+
+        public StagedInput(File file, String displayName, String formatExtension, long bytes) {
+            this.file = file;
+            this.displayName = displayName;
+            this.formatExtension = formatExtension;
+            this.bytes = bytes;
+        }
+    }
+
+    public static boolean looksLikeRawHint(String displayName, String mimeType) {
+        if (mimeType != null) {
+            String m = mimeType.toLowerCase(Locale.US);
+            if (m.contains("dng") || m.contains("raw") || m.contains("tiff")
+                    || m.contains("nef") || m.contains("cr2") || m.contains("cr3")
+                    || m.contains("arw") || m.contains("raf") || m.contains("orf")) {
+                return true;
+            }
+        }
+        if (displayName != null) {
+            String lower = displayName.toLowerCase(Locale.US);
+            for (int i = 0; i < RAW_EXTENSIONS.length; i++) {
+                if (lower.endsWith(RAW_EXTENSIONS[i])) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static boolean isJpegMagic(byte[] head, int len) {
+        return len >= 3
+                && (head[0] & 0xFF) == 0xFF
+                && (head[1] & 0xFF) == 0xD8
+                && (head[2] & 0xFF) == 0xFF;
+    }
+
+    public static boolean isPngMagic(byte[] head, int len) {
+        return len >= 8
+                && (head[0] & 0xFF) == 0x89
+                && (head[1] & 0xFF) == 0x50
+                && (head[2] & 0xFF) == 0x4E
+                && (head[3] & 0xFF) == 0x47
+                && (head[4] & 0xFF) == 0x0D
+                && (head[5] & 0xFF) == 0x0A
+                && (head[6] & 0xFF) == 0x1A
+                && (head[7] & 0xFF) == 0x0A;
+    }
+
+    public static boolean isRawOrTiffMagic(byte[] head, int len) {
+        if (len >= 4) {
+            int b0 = head[0] & 0xFF;
+            int b1 = head[1] & 0xFF;
+            int b2 = head[2] & 0xFF;
+            int b3 = head[3] & 0xFF;
+            // Little-endian TIFF / DNG / NEF / ARW / CR2 ("II*\0")
+            if (b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00) {
+                return true;
+            }
+            // Big-endian TIFF / DNG ("MM\0*")
+            if (b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A) {
+                return true;
+            }
+            // Olympus ORF ("IIRO" / "IIRS") or Panasonic RW2 ("IIU\0")
+            if (b0 == 0x49 && b1 == 0x49 && (b2 == 0x52 || b2 == 0x55)) {
+                return true;
+            }
+        }
+        // Fujifilm RAF ("FUJIFILM")
+        if (len >= 8
+                && head[0] == 'F' && head[1] == 'U' && head[2] == 'J' && head[3] == 'I'
+                && head[4] == 'F' && head[5] == 'I' && head[6] == 'L' && head[7] == 'M') {
+            return true;
+        }
+        // Canon CR3 ISO BMFF ("....ftypcrx ")
+        if (len >= 12
+                && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p'
+                && head[8] == 'c' && head[9] == 'r' && head[10] == 'x') {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Streams an input photo into {@code cacheWorkDir} under a strict 20 MiB cap,
+     * rejecting RAW/DNG and any non-JPEG/PNG content by magic bytes.
+     */
+    public static StagedInput stageToPrivateCache(
+            InputStream in,
+            File cacheWorkDir,
+            String displayName,
+            String mimeType,
+            long reportedSize
+    ) throws MediaException {
+        if (in == null) {
+            throw new MediaException(ErrorKind.IO_ERROR, "Input stream is null");
+        }
+        if (reportedSize > MAX_INPUT_BYTES) {
+            throw new MediaException(ErrorKind.TOO_LARGE, "Reported file size exceeds 20 MiB: " + reportedSize);
+        }
+        if (looksLikeRawHint(displayName, mimeType)) {
+            throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "RAW/DNG files are not supported");
+        }
+        if (!cacheWorkDir.isDirectory() && !cacheWorkDir.mkdirs()) {
+            throw new MediaException(ErrorKind.IO_ERROR, "Could not create private cache directory");
+        }
+
+        byte[] header = new byte[16];
+        int headRead = 0;
+        try {
+            while (headRead < header.length) {
+                int n = in.read(header, headRead, header.length - headRead);
+                if (n < 0) {
+                    break;
+                }
+                headRead += n;
+            }
+        } catch (IOException e) {
+            throw new MediaException(ErrorKind.IO_ERROR, "Failed to read file header", e);
+        }
+
+        final String ext;
+        if (isJpegMagic(header, headRead)) {
+            ext = "jpg";
+        } else if (isPngMagic(header, headRead)) {
+            ext = "png";
+        } else if (isRawOrTiffMagic(header, headRead)) {
+            throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "RAW/DNG/TIFF header detected");
+        } else {
+            throw new MediaException(ErrorKind.FORMAT_NOT_SUPPORTED, "File is neither JPEG nor PNG");
+        }
+
+        String token = UUID.randomUUID().toString().replace("-", "");
+        File partFile = new File(cacheWorkDir, "input-" + token + "." + ext + ".part");
+        File finalFile = new File(cacheWorkDir, "input-" + token + "." + ext);
+        long total = 0L;
+        boolean success = false;
+        try {
+            FileOutputStream out = new FileOutputStream(partFile);
+            try {
+                out.write(header, 0, headRead);
+                total += headRead;
+                byte[] buf = new byte[BUFFER_SIZE];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    if (n == 0) {
+                        continue;
+                    }
+                    total += n;
+                    if (total > MAX_INPUT_BYTES) {
+                        throw new MediaException(ErrorKind.TOO_LARGE, "File stream exceeded 20 MiB cap");
+                    }
+                    out.write(buf, 0, n);
+                }
+                out.flush();
+            } finally {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                }
+            }
+            moveAtomically(partFile, finalFile);
+            success = true;
+            String safeName = (displayName == null || displayName.trim().isEmpty())
+                    ? ("photo." + ext)
+                    : displayName.trim();
+            return new StagedInput(finalFile, safeName, ext, total);
+        } catch (MediaException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new MediaException(ErrorKind.IO_ERROR, "Failed copying input to private cache", e);
+        } finally {
+            if (!success) {
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+                //noinspection ResultOfMethodCallIgnored
+                finalFile.delete();
+            }
+        }
+    }
+
+    public static void copyFileToStream(File source, OutputStream out) throws IOException {
+        FileInputStream in = new FileInputStream(source);
+        try {
+            byte[] buf = new byte[BUFFER_SIZE];
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) {
+                    out.write(buf, 0, n);
+                }
+            }
+            out.flush();
+        } finally {
+            try {
+                in.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    public static void moveAtomically(File src, File dst) throws IOException {
+        try {
+            Files.move(src.toPath(), dst.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    public static String suggestedExportFilename(String sourceDisplayName, String filmId, boolean crystalMode) {
+        String stem = "silverfox";
+        if (sourceDisplayName != null && !sourceDisplayName.trim().isEmpty()) {
+            String base = sourceDisplayName.trim();
+            int slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+            if (slash >= 0 && slash + 1 < base.length()) {
+                base = base.substring(slash + 1);
+            }
+            int dot = base.lastIndexOf('.');
+            if (dot > 0) {
+                base = base.substring(0, dot);
+            }
+            base = base.replaceAll("[^A-Za-z0-9._-]", "_");
+            if (!base.isEmpty()) {
+                stem = base;
+            }
+        }
+        String suffix = (filmId != null && !filmId.isEmpty()) ? ("_" + filmId) : "";
+        String modeTag = crystalMode ? "_crystals" : "";
+        return stem + suffix + modeTag + ".jpg";
+    }
+}

@@ -1,0 +1,1880 @@
+package org.silverfox.mobile;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Plain Android framework Activity implementing Silverfox's film simulation workflow:
+ * offline SAF select/save, Develop (up to 1024 px) and Inspect crystals (central 1 mm, 4 µm/px),
+ * physical control order (Camera -> Film -> Print), EN/KO copy, Silver/Dark body themes,
+ * full keyboard focus navigation, and rotation retention.
+ */
+public final class MainActivity extends Activity implements RenderController.Listener {
+    private static final int REQ_OPEN_PHOTO = 1001;
+    private static final int REQ_SAVE_PHOTO = 1002;
+
+    private static final int EV_STEPS = 18; // -3.0 .. +3.0 in 1/3 stop increments (index 9 = 0.0)
+    private static final int GRAIN_STEPS = 20; // 0.0 .. 2.0 in 0.1 increments (index 10 = 1.0)
+
+    private static final String STATE_KO = "ko";
+    private static final String STATE_DARK = "dark";
+    private static final String STATE_GROUP = "group";
+    private static final String STATE_INPUT_PATH = "input_path";
+    private static final String STATE_INPUT_NAME = "input_name";
+    private static final String STATE_MODE = "mode";
+    private static final String STATE_FILM = "film";
+    private static final String STATE_DEV = "dev";
+    private static final String STATE_EV = "ev";
+    private static final String STATE_GRAIN = "grain";
+    private static final String STATE_PRINT = "print";
+    private static final String STATE_GRADE = "grade";
+    private static final String STATE_SEED = "seed";
+
+    private RenderController controller;
+    private RenderController.UiSnapshot lastSnapshot;
+
+    private boolean korean;
+    private boolean darkTheme;
+    private boolean reducedMotion;
+    private int selectedGroup = WireModels.FilmInfo.GROUP_ALL;
+    private boolean bindingControls;
+    private boolean draggingEv;
+    private boolean draggingGrain;
+
+    // Root and header
+    private LinearLayout rootLayout;
+    private LinearLayout headerCard;
+    private TextView headerTitle;
+    private TextView headerSubtitle;
+    private Button openButton;
+    private Button saveButton;
+    private Button aboutButton;
+    private Button langButton;
+    private Button themeButton;
+
+    // Preview & status
+    private LinearLayout previewColumn;
+    private FrameLayout previewFrame;
+    private PreviewView previewView;
+    private LinearLayout emptyStateOverlay;
+    private TextView emptyTitleView;
+    private TextView emptyBodyView;
+    private Button emptyOpenButton;
+
+    private LinearLayout modeBar;
+    private Button modeDevelopButton;
+    private Button modeCrystalButton;
+    private TextView modeHelpView;
+    private TextView renderMetaView;
+    private TextView patchCaptionView;
+
+    private LinearLayout busyBanner;
+    private ProgressBar busySpinner;
+    private TextView busyTextView;
+    private Button cancelButton;
+
+    private LinearLayout errorBanner;
+    private TextView errorTextView;
+    private Button retryButton;
+
+    private LinearLayout noticeBanner;
+    private TextView noticeTextView;
+
+    // Controls: Camera -> Film -> Print
+    private LinearLayout controlsPanel;
+    private LinearLayout cameraCard;
+    private TextView cameraSectionTitle;
+    private TextView evLabelView;
+    private Button evValueButton;
+    private SeekBar evSeekBar;
+    private TextView evHelpView;
+
+    private LinearLayout filmCard;
+    private TextView filmSectionTitle;
+    private TextView stockLabelView;
+    private Button stockPickerButton;
+    private TextView stockHelpView;
+    private LinearLayout groupChipsRow;
+    private LinearLayout stockChipsRow;
+    private LinearLayout developmentContainer;
+    private TextView developmentLabelView;
+    private LinearLayout developmentChipsRow;
+    private TextView developmentHelpView;
+    private TextView grainLabelView;
+    private Button grainValueButton;
+    private SeekBar grainSeekBar;
+    private TextView grainHelpView;
+    private TextView grainCrystalNoticeView;
+    private TextView seedLabelView;
+    private TextView seedValueView;
+    private Button nextSeedButton;
+    private TextView seedHelpView;
+
+    private LinearLayout printCard;
+    private TextView printSectionTitle;
+    private TextView slideNoteView;
+    private LinearLayout printControlsContainer;
+    private TextView printLabelView;
+    private Button printPickerButton;
+    private TextView printHelpView;
+    private LinearLayout gradeContainer;
+    private TextView gradeLabelView;
+    private LinearLayout gradeChipsRow;
+    private TextView gradeHelpView;
+
+    private Button resetButton;
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        reducedMotion = isReducedMotionEnabled();
+        if (savedInstanceState != null) {
+            korean = savedInstanceState.getBoolean(STATE_KO, Strings.isSystemKorean());
+            darkTheme = savedInstanceState.getBoolean(STATE_DARK, isSystemDarkMode());
+            selectedGroup = savedInstanceState.getInt(STATE_GROUP, WireModels.FilmInfo.GROUP_ALL);
+        } else {
+            korean = Strings.isSystemKorean();
+            darkTheme = isSystemDarkMode();
+            selectedGroup = WireModels.FilmInfo.GROUP_ALL;
+        }
+
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof RenderController) {
+            controller = (RenderController) retained;
+        } else {
+            controller = new RenderController(this);
+            if (savedInstanceState != null) {
+                RenderController.RenderSettings restored = new RenderController.RenderSettings(
+                        savedInstanceState.getString(STATE_MODE, WireModels.MODE_STATISTICAL),
+                        savedInstanceState.getString(STATE_FILM, WireModels.DEFAULT_FILM_ID),
+                        savedInstanceState.getInt(STATE_DEV, 0),
+                        savedInstanceState.getDouble(STATE_EV, WireModels.DEFAULT_EV),
+                        savedInstanceState.getDouble(STATE_GRAIN, WireModels.DEFAULT_GRAIN),
+                        savedInstanceState.getString(STATE_PRINT, null),
+                        savedInstanceState.getInt(STATE_GRADE, 0),
+                        savedInstanceState.getInt(STATE_SEED, WireModels.DEFAULT_SEED)
+                );
+                controller.restorePersistedInputIfPresent(
+                        savedInstanceState.getString(STATE_INPUT_PATH, null),
+                        savedInstanceState.getString(STATE_INPUT_NAME, null),
+                        restored
+                );
+            }
+        }
+
+        buildViewHierarchy();
+        applyThemeAndStrings();
+        controller.attach(this);
+        controller.bootstrapIfNeeded();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        return controller;
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_KO, korean);
+        outState.putBoolean(STATE_DARK, darkTheme);
+        outState.putInt(STATE_GROUP, selectedGroup);
+
+        RenderController.UiSnapshot snap = controller != null ? controller.snapshot() : lastSnapshot;
+        if (snap != null) {
+            if (snap.inputFile != null) {
+                outState.putString(STATE_INPUT_PATH, snap.inputFile.getAbsolutePath());
+            }
+            if (snap.sourceDisplayName != null) {
+                outState.putString(STATE_INPUT_NAME, snap.sourceDisplayName);
+            }
+            RenderController.RenderSettings s = snap.settings;
+            outState.putString(STATE_MODE, s.mode);
+            outState.putString(STATE_FILM, s.filmId);
+            outState.putInt(STATE_DEV, s.development);
+            outState.putDouble(STATE_EV, s.ev);
+            outState.putDouble(STATE_GRAIN, s.grain);
+            outState.putString(STATE_PRINT, s.printId);
+            outState.putInt(STATE_GRADE, s.grade);
+            outState.putInt(STATE_SEED, s.seed);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (controller != null) {
+            controller.detach(this);
+            if (!isChangingConfigurations()) {
+                controller.shutdown();
+            }
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (event != null && event.isCtrlPressed()) {
+            if (keyCode == KeyEvent.KEYCODE_O) {
+                launchOpenPhotoPicker();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_S) {
+                launchSavePhotoPicker();
+                return true;
+            }
+        }
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE && lastSnapshot != null && lastSnapshot.isRendering()) {
+            controller.cancelActiveRender();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (requestCode == REQ_OPEN_PHOTO) {
+            controller.importPhotoUri(uri);
+        } else if (requestCode == REQ_SAVE_PHOTO) {
+            controller.saveRenderedToUri(uri);
+        }
+    }
+
+    private Strings str() {
+        return Strings.forLang(korean);
+    }
+
+    private ThemePalette pal() {
+        return ThemePalette.of(darkTheme);
+    }
+
+    private boolean isSystemDarkMode() {
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return night == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private boolean isReducedMotionEnabled() {
+        try {
+            float scale = Settings.Global.getFloat(
+                    getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1.0f
+            );
+            return scale == 0.0f;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isWideLayout() {
+        Configuration cfg = getResources().getConfiguration();
+        return cfg.orientation == Configuration.ORIENTATION_LANDSCAPE && cfg.screenWidthDp >= 640;
+    }
+
+    private void buildViewHierarchy() {
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        // Edge-to-edge safe area insets (required for Android 15 / targetSdk 35)
+        rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int left;
+                int top;
+                int right;
+                int bottom;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets sys = insets.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                    );
+                    left = sys.left;
+                    top = sys.top;
+                    right = sys.right;
+                    bottom = sys.bottom;
+                } else {
+                    @SuppressWarnings("deprecation")
+                    int l = insets.getSystemWindowInsetLeft();
+                    @SuppressWarnings("deprecation")
+                    int t = insets.getSystemWindowInsetTop();
+                    @SuppressWarnings("deprecation")
+                    int r = insets.getSystemWindowInsetRight();
+                    @SuppressWarnings("deprecation")
+                    int b = insets.getSystemWindowInsetBottom();
+                    left = l;
+                    top = t;
+                    right = r;
+                    bottom = b;
+                }
+                int pad = UiStyle.dp(MainActivity.this, 12);
+                v.setPadding(left + pad, top + pad, right + pad, bottom + pad);
+                return insets;
+            }
+        });
+
+        buildHeader();
+        rootLayout.addView(headerCard);
+
+        buildPreviewColumn();
+        buildControlsPanel();
+
+        if (isWideLayout()) {
+            LinearLayout split = new LinearLayout(this);
+            split.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams splitLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+            splitLp.topMargin = UiStyle.dp(this, 10);
+            split.setLayoutParams(splitLp);
+
+            LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f);
+            leftLp.rightMargin = UiStyle.dp(this, 12);
+            previewColumn.setLayoutParams(leftLp);
+            split.addView(previewColumn);
+
+            ScrollView rightScroll = new ScrollView(this);
+            rightScroll.setFillViewport(true);
+            rightScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f));
+            rightScroll.addView(controlsPanel);
+            split.addView(rightScroll);
+
+            rootLayout.addView(split);
+        } else {
+            ScrollView mainScroll = new ScrollView(this);
+            mainScroll.setFillViewport(true);
+            LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+            scrollLp.topMargin = UiStyle.dp(this, 10);
+            mainScroll.setLayoutParams(scrollLp);
+
+            LinearLayout stack = new LinearLayout(this);
+            stack.setOrientation(LinearLayout.VERTICAL);
+            stack.setLayoutParams(new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            stack.addView(previewColumn);
+
+            LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ctrlLp.topMargin = UiStyle.dp(this, 12);
+            controlsPanel.setLayoutParams(ctrlLp);
+            stack.addView(controlsPanel);
+
+            mainScroll.addView(stack);
+            rootLayout.addView(mainScroll);
+        }
+
+        setContentView(rootLayout);
+    }
+
+    private void buildHeader() {
+        headerCard = new LinearLayout(this);
+        headerCard.setOrientation(LinearLayout.VERTICAL);
+        int padH = UiStyle.dp(this, 12);
+        int padV = UiStyle.dp(this, 10);
+        headerCard.setPadding(padH, padV, padH, padV);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        headerTitle = new TextView(this);
+        headerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        headerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        headerTitle.setSingleLine(true);
+        headerTitle.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(headerTitle);
+
+        headerSubtitle = new TextView(this);
+        headerSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        headerSubtitle.setSingleLine(true);
+        headerSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(headerSubtitle);
+
+        titleRow.addView(titleCol);
+
+        langButton = makeActionButton();
+        langButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                korean = !korean;
+                applyThemeAndStrings();
+                if (lastSnapshot != null) {
+                    bindSnapshot(lastSnapshot);
+                }
+            }
+        });
+        titleRow.addView(langButton);
+
+        themeButton = makeActionButton();
+        LinearLayout.LayoutParams themeLp = (LinearLayout.LayoutParams) themeButton.getLayoutParams();
+        themeLp.leftMargin = UiStyle.dp(this, 6);
+        themeButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                darkTheme = !darkTheme;
+                applyThemeAndStrings();
+                if (lastSnapshot != null) {
+                    bindSnapshot(lastSnapshot);
+                }
+            }
+        });
+        titleRow.addView(themeButton);
+
+        headerCard.addView(titleRow);
+
+        HorizontalScrollView actionScroll = new HorizontalScrollView(this);
+        actionScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scrollLp.topMargin = UiStyle.dp(this, 8);
+        actionScroll.setLayoutParams(scrollLp);
+
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        openButton = makeActionButton();
+        openButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchOpenPhotoPicker();
+            }
+        });
+        actionRow.addView(openButton);
+
+        saveButton = makeActionButton();
+        LinearLayout.LayoutParams saveLp = (LinearLayout.LayoutParams) saveButton.getLayoutParams();
+        saveLp.leftMargin = UiStyle.dp(this, 8);
+        saveButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchSavePhotoPicker();
+            }
+        });
+        actionRow.addView(saveButton);
+
+        aboutButton = makeActionButton();
+        LinearLayout.LayoutParams aboutLp = (LinearLayout.LayoutParams) aboutButton.getLayoutParams();
+        aboutLp.leftMargin = UiStyle.dp(this, 8);
+        aboutButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAboutSourcesDialog();
+            }
+        });
+        actionRow.addView(aboutButton);
+
+        actionScroll.addView(actionRow);
+        headerCard.addView(actionScroll);
+    }
+
+    private void buildPreviewColumn() {
+        previewColumn = new LinearLayout(this);
+        previewColumn.setOrientation(LinearLayout.VERTICAL);
+
+        // Mode toggle bar
+        modeBar = new LinearLayout(this);
+        modeBar.setOrientation(LinearLayout.HORIZONTAL);
+        int barPad = UiStyle.dp(this, 4);
+        modeBar.setPadding(barPad, barPad, barPad, barPad);
+
+        modeDevelopButton = makeSegmentButton();
+        modeDevelopButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectMode(WireModels.MODE_STATISTICAL);
+            }
+        });
+        modeBar.addView(modeDevelopButton);
+
+        modeCrystalButton = makeSegmentButton();
+        LinearLayout.LayoutParams crystalLp = (LinearLayout.LayoutParams) modeCrystalButton.getLayoutParams();
+        crystalLp.leftMargin = UiStyle.dp(this, 6);
+        modeCrystalButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectMode(WireModels.MODE_CRYSTAL);
+            }
+        });
+        modeBar.addView(modeCrystalButton);
+
+        previewColumn.addView(modeBar);
+
+        modeHelpView = new TextView(this);
+        modeHelpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mhLp.topMargin = UiStyle.dp(this, 6);
+        mhLp.bottomMargin = UiStyle.dp(this, 8);
+        modeHelpView.setLayoutParams(mhLp);
+        previewColumn.addView(modeHelpView);
+
+        // Photo well + empty state overlay
+        previewFrame = new FrameLayout(this);
+        LinearLayout.LayoutParams frameLp;
+        if (isWideLayout()) {
+            frameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+        } else {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            int wellH = Math.max(UiStyle.dp(this, 260), Math.min(UiStyle.dp(this, 440), Math.round(dm.heightPixels * 0.42f)));
+            frameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, wellH);
+        }
+        previewFrame.setLayoutParams(frameLp);
+
+        previewView = new PreviewView(this);
+        previewView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        previewFrame.addView(previewView);
+
+        emptyStateOverlay = new LinearLayout(this);
+        emptyStateOverlay.setOrientation(LinearLayout.VERTICAL);
+        emptyStateOverlay.setGravity(Gravity.CENTER);
+        int emptyPad = UiStyle.dp(this, 24);
+        emptyStateOverlay.setPadding(emptyPad, emptyPad, emptyPad, emptyPad);
+        emptyStateOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        emptyTitleView = new TextView(this);
+        emptyTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        emptyTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        emptyTitleView.setGravity(Gravity.CENTER);
+        emptyStateOverlay.addView(emptyTitleView);
+
+        emptyBodyView = new TextView(this);
+        emptyBodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        emptyBodyView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ebLp.topMargin = UiStyle.dp(this, 8);
+        ebLp.bottomMargin = UiStyle.dp(this, 16);
+        emptyBodyView.setLayoutParams(ebLp);
+        emptyStateOverlay.addView(emptyBodyView);
+
+        emptyOpenButton = makeActionButton();
+        emptyOpenButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchOpenPhotoPicker();
+            }
+        });
+        emptyStateOverlay.addView(emptyOpenButton);
+
+        previewFrame.addView(emptyStateOverlay);
+        previewColumn.addView(previewFrame);
+
+        patchCaptionView = new TextView(this);
+        patchCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.topMargin = UiStyle.dp(this, 6);
+        patchCaptionView.setLayoutParams(pcLp);
+        previewColumn.addView(patchCaptionView);
+
+        renderMetaView = new TextView(this);
+        renderMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rmLp.topMargin = UiStyle.dp(this, 2);
+        renderMetaView.setLayoutParams(rmLp);
+        previewColumn.addView(renderMetaView);
+
+        // Busy banner with Cancel
+        busyBanner = new LinearLayout(this);
+        busyBanner.setOrientation(LinearLayout.HORIZONTAL);
+        busyBanner.setGravity(Gravity.CENTER_VERTICAL);
+        int bPad = UiStyle.dp(this, 10);
+        busyBanner.setPadding(bPad, bPad, bPad, bPad);
+        LinearLayout.LayoutParams bbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bbLp.topMargin = UiStyle.dp(this, 8);
+        busyBanner.setLayoutParams(bbLp);
+        busyBanner.setVisibility(View.GONE);
+
+        busySpinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        busySpinner.setIndeterminate(true);
+        if (reducedMotion) {
+            busySpinner.setVisibility(View.GONE);
+        }
+        busyBanner.addView(busySpinner);
+
+        busyTextView = new TextView(this);
+        busyTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        btLp.leftMargin = UiStyle.dp(this, 8);
+        btLp.rightMargin = UiStyle.dp(this, 8);
+        busyTextView.setLayoutParams(btLp);
+        busyBanner.addView(busyTextView);
+
+        cancelButton = makeActionButton();
+        cancelButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                controller.cancelActiveRender();
+            }
+        });
+        busyBanner.addView(cancelButton);
+        previewColumn.addView(busyBanner);
+
+        // Error banner with Retry
+        errorBanner = new LinearLayout(this);
+        errorBanner.setOrientation(LinearLayout.HORIZONTAL);
+        errorBanner.setGravity(Gravity.CENTER_VERTICAL);
+        errorBanner.setPadding(bPad, bPad, bPad, bPad);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errLp.topMargin = UiStyle.dp(this, 8);
+        errorBanner.setLayoutParams(errLp);
+        errorBanner.setVisibility(View.GONE);
+
+        errorTextView = new TextView(this);
+        errorTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        etLp.rightMargin = UiStyle.dp(this, 8);
+        errorTextView.setLayoutParams(etLp);
+        errorBanner.addView(errorTextView);
+
+        retryButton = makeActionButton();
+        retryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                controller.retryLastFailure();
+            }
+        });
+        errorBanner.addView(retryButton);
+        previewColumn.addView(errorBanner);
+
+        // Info / notice banner (cancelled, saved)
+        noticeBanner = new LinearLayout(this);
+        noticeBanner.setOrientation(LinearLayout.HORIZONTAL);
+        noticeBanner.setGravity(Gravity.CENTER_VERTICAL);
+        noticeBanner.setPadding(bPad, bPad, bPad, bPad);
+        LinearLayout.LayoutParams ntLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ntLp.topMargin = UiStyle.dp(this, 8);
+        noticeBanner.setLayoutParams(ntLp);
+        noticeBanner.setVisibility(View.GONE);
+
+        noticeTextView = new TextView(this);
+        noticeTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        noticeBanner.addView(noticeTextView);
+        previewColumn.addView(noticeBanner);
+    }
+
+    private void buildControlsPanel() {
+        controlsPanel = new LinearLayout(this);
+        controlsPanel.setOrientation(LinearLayout.VERTICAL);
+
+        // 1. CAMERA SECTION
+        cameraCard = makeSectionCard();
+        cameraSectionTitle = makeSectionHeading();
+        cameraCard.addView(cameraSectionTitle);
+
+        LinearLayout evHeader = new LinearLayout(this);
+        evHeader.setOrientation(LinearLayout.HORIZONTAL);
+        evHeader.setGravity(Gravity.CENTER_VERTICAL);
+        evLabelView = makeControlLabel();
+        evLabelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        evHeader.addView(evLabelView);
+
+        evValueButton = makeValueResetButton();
+        evValueButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyEv(WireModels.DEFAULT_EV, true);
+            }
+        });
+        evHeader.addView(evValueButton);
+        cameraCard.addView(evHeader);
+
+        evSeekBar = new SeekBar(this);
+        evSeekBar.setMax(EV_STEPS);
+        evSeekBar.setProgress(EV_STEPS / 2);
+        evSeekBar.setMinimumHeight(UiStyle.dp(this, 48));
+        evSeekBar.setFocusable(true);
+        evSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (bindingControls || !fromUser) {
+                    return;
+                }
+                double ev = evFromProgress(progress);
+                updateEvReadout(ev);
+                if (!draggingEv) {
+                    applyEv(ev, true);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                draggingEv = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                draggingEv = false;
+                applyEv(evFromProgress(seekBar.getProgress()), true);
+            }
+        });
+        cameraCard.addView(evSeekBar);
+
+        evHelpView = makeHelpText();
+        cameraCard.addView(evHelpView);
+        controlsPanel.addView(cameraCard);
+
+        // 2. FILM SECTION
+        filmCard = makeSectionCard();
+        addTopMargin(filmCard, 10);
+        filmSectionTitle = makeSectionHeading();
+        filmCard.addView(filmSectionTitle);
+
+        stockLabelView = makeControlLabel();
+        filmCard.addView(stockLabelView);
+
+        stockPickerButton = makeSelectorButton();
+        stockPickerButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showFilmPickerDialog();
+            }
+        });
+        filmCard.addView(stockPickerButton);
+
+        HorizontalScrollView groupScroll = new HorizontalScrollView(this);
+        groupScroll.setHorizontalScrollBarEnabled(false);
+        addTopMargin(groupScroll, 8);
+        groupChipsRow = new LinearLayout(this);
+        groupChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        groupScroll.addView(groupChipsRow);
+        filmCard.addView(groupScroll);
+
+        HorizontalScrollView stockScroll = new HorizontalScrollView(this);
+        stockScroll.setHorizontalScrollBarEnabled(false);
+        addTopMargin(stockScroll, 6);
+        stockChipsRow = new LinearLayout(this);
+        stockChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        stockScroll.addView(stockChipsRow);
+        filmCard.addView(stockScroll);
+
+        stockHelpView = makeHelpText();
+        filmCard.addView(stockHelpView);
+
+        // Development (shown only when film has > 1 development)
+        developmentContainer = new LinearLayout(this);
+        developmentContainer.setOrientation(LinearLayout.VERTICAL);
+        addTopMargin(developmentContainer, 12);
+        developmentLabelView = makeControlLabel();
+        developmentContainer.addView(developmentLabelView);
+        HorizontalScrollView devScroll = new HorizontalScrollView(this);
+        devScroll.setHorizontalScrollBarEnabled(false);
+        addTopMargin(devScroll, 6);
+        developmentChipsRow = new LinearLayout(this);
+        developmentChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        devScroll.addView(developmentChipsRow);
+        developmentContainer.addView(devScroll);
+        developmentHelpView = makeHelpText();
+        developmentContainer.addView(developmentHelpView);
+        filmCard.addView(developmentContainer);
+
+        // Grain
+        LinearLayout grainHeader = new LinearLayout(this);
+        grainHeader.setOrientation(LinearLayout.HORIZONTAL);
+        grainHeader.setGravity(Gravity.CENTER_VERTICAL);
+        addTopMargin(grainHeader, 12);
+        grainLabelView = makeControlLabel();
+        grainLabelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        grainHeader.addView(grainLabelView);
+
+        grainValueButton = makeValueResetButton();
+        grainValueButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyGrain(WireModels.DEFAULT_GRAIN, true);
+            }
+        });
+        grainHeader.addView(grainValueButton);
+        filmCard.addView(grainHeader);
+
+        grainSeekBar = new SeekBar(this);
+        grainSeekBar.setMax(GRAIN_STEPS);
+        grainSeekBar.setProgress(GRAIN_STEPS / 2);
+        grainSeekBar.setMinimumHeight(UiStyle.dp(this, 48));
+        grainSeekBar.setFocusable(true);
+        grainSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (bindingControls || !fromUser || !seekBar.isEnabled()) {
+                    return;
+                }
+                double grain = grainFromProgress(progress);
+                updateGrainReadout(grain, true);
+                if (!draggingGrain) {
+                    applyGrain(grain, true);
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                draggingGrain = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                draggingGrain = false;
+                if (seekBar.isEnabled()) {
+                    applyGrain(grainFromProgress(seekBar.getProgress()), true);
+                }
+            }
+        });
+        filmCard.addView(grainSeekBar);
+
+        grainHelpView = makeHelpText();
+        filmCard.addView(grainHelpView);
+
+        grainCrystalNoticeView = new TextView(this);
+        grainCrystalNoticeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        int noticePad = UiStyle.dp(this, 8);
+        grainCrystalNoticeView.setPadding(noticePad, noticePad, noticePad, noticePad);
+        addTopMargin(grainCrystalNoticeView, 6);
+        grainCrystalNoticeView.setVisibility(View.GONE);
+        filmCard.addView(grainCrystalNoticeView);
+
+        // Seed row
+        LinearLayout seedRow = new LinearLayout(this);
+        seedRow.setOrientation(LinearLayout.HORIZONTAL);
+        seedRow.setGravity(Gravity.CENTER_VERTICAL);
+        addTopMargin(seedRow, 12);
+
+        LinearLayout seedTextCol = new LinearLayout(this);
+        seedTextCol.setOrientation(LinearLayout.VERTICAL);
+        seedTextCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        seedLabelView = makeControlLabel();
+        seedTextCol.addView(seedLabelView);
+        seedValueView = new TextView(this);
+        seedValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        seedTextCol.addView(seedValueView);
+        seedRow.addView(seedTextCol);
+
+        nextSeedButton = makeActionButton();
+        nextSeedButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RenderController.UiSnapshot snap = controller.snapshot();
+                RenderController.RenderSettings cur = snap.settings;
+                int next = cur.seed >= Integer.MAX_VALUE ? 1 : (cur.seed + 1);
+                controller.updateSettings(new RenderController.RenderSettings(
+                        cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, next
+                ), true);
+            }
+        });
+        seedRow.addView(nextSeedButton);
+        filmCard.addView(seedRow);
+
+        seedHelpView = makeHelpText();
+        filmCard.addView(seedHelpView);
+
+        controlsPanel.addView(filmCard);
+
+        // 3. PRINT SECTION
+        printCard = makeSectionCard();
+        addTopMargin(printCard, 10);
+        printSectionTitle = makeSectionHeading();
+        printCard.addView(printSectionTitle);
+
+        slideNoteView = makeHelpText();
+        slideNoteView.setVisibility(View.GONE);
+        printCard.addView(slideNoteView);
+
+        printControlsContainer = new LinearLayout(this);
+        printControlsContainer.setOrientation(LinearLayout.VERTICAL);
+
+        printLabelView = makeControlLabel();
+        printControlsContainer.addView(printLabelView);
+
+        printPickerButton = makeSelectorButton();
+        printPickerButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showPrintPickerDialog();
+            }
+        });
+        printControlsContainer.addView(printPickerButton);
+
+        printHelpView = makeHelpText();
+        printControlsContainer.addView(printHelpView);
+
+        gradeContainer = new LinearLayout(this);
+        gradeContainer.setOrientation(LinearLayout.VERTICAL);
+        addTopMargin(gradeContainer, 12);
+        gradeLabelView = makeControlLabel();
+        gradeContainer.addView(gradeLabelView);
+        HorizontalScrollView gradeScroll = new HorizontalScrollView(this);
+        gradeScroll.setHorizontalScrollBarEnabled(false);
+        addTopMargin(gradeScroll, 6);
+        gradeChipsRow = new LinearLayout(this);
+        gradeChipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        gradeScroll.addView(gradeChipsRow);
+        gradeContainer.addView(gradeScroll);
+        gradeHelpView = makeHelpText();
+        gradeContainer.addView(gradeHelpView);
+        printControlsContainer.addView(gradeContainer);
+
+        printCard.addView(printControlsContainer);
+        controlsPanel.addView(printCard);
+
+        // 4. RESET BUTTON
+        resetButton = makeActionButton();
+        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        resetLp.topMargin = UiStyle.dp(this, 12);
+        resetLp.bottomMargin = UiStyle.dp(this, 12);
+        resetButton.setLayoutParams(resetLp);
+        resetButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                controller.resetToRealFilm();
+            }
+        });
+        controlsPanel.addView(resetButton);
+    }
+
+    private LinearLayout makeSectionCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiStyle.dp(this, 14);
+        card.setPadding(pad, pad, pad, pad);
+        card.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return card;
+    }
+
+    private TextView makeSectionHeading() {
+        TextView tv = new TextView(this);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setAllCaps(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = UiStyle.dp(this, 8);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private TextView makeControlLabel() {
+        TextView tv = new TextView(this);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private TextView makeHelpText() {
+        TextView tv = new TextView(this);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiStyle.dp(this, 4);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private Button makeActionButton() {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setMinHeight(UiStyle.dp(this, 48));
+        b.setMinimumHeight(UiStyle.dp(this, 48));
+        b.setMinWidth(UiStyle.dp(this, 48));
+        b.setPadding(UiStyle.dp(this, 14), UiStyle.dp(this, 8), UiStyle.dp(this, 14), UiStyle.dp(this, 8));
+        b.setFocusable(true);
+        b.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return b;
+    }
+
+    private Button makeSegmentButton() {
+        Button b = makeActionButton();
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        return b;
+    }
+
+    private Button makeValueResetButton() {
+        Button b = makeActionButton();
+        b.setMinHeight(UiStyle.dp(this, 40));
+        b.setMinimumHeight(UiStyle.dp(this, 40));
+        b.setPadding(UiStyle.dp(this, 10), UiStyle.dp(4), UiStyle.dp(10), UiStyle.dp(4));
+        return b;
+    }
+
+    private Button makeSelectorButton() {
+        Button b = makeActionButton();
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = UiStyle.dp(this, 6);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void addTopMargin(View view, int dp) {
+        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) view.getLayoutParams();
+        if (lp == null) {
+            lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        lp.topMargin = UiStyle.dp(this, dp);
+        view.setLayoutParams(lp);
+    }
+
+    private void applyThemeAndStrings() {
+        ThemePalette p = pal();
+        Strings w = str();
+
+        rootLayout.setBackgroundColor(p.body);
+        updateSystemBars(p);
+
+        headerCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
+        headerTitle.setTextColor(p.ink);
+        headerSubtitle.setTextColor(p.sub);
+
+        styleButton(openButton, p, true, false);
+        openButton.setText(w.openPhoto);
+        openButton.setContentDescription(w.openPhoto);
+
+        styleButton(saveButton, p, false, false);
+        saveButton.setText(w.savePhoto);
+        saveButton.setContentDescription(w.savePhoto);
+
+        styleButton(aboutButton, p, false, false);
+        aboutButton.setText(w.aboutSources);
+        aboutButton.setContentDescription(w.aboutSources);
+
+        styleButton(langButton, p, false, false);
+        langButton.setText(w.otherLang);
+        langButton.setContentDescription(w.otherLang);
+
+        styleButton(themeButton, p, false, false);
+        themeButton.setText(darkTheme ? w.silverBody : w.darkBody);
+        themeButton.setContentDescription(darkTheme ? w.silverBody : w.darkBody);
+
+        modeBar.setBackground(UiStyle.panel(this, p.pit, p.line, 12));
+        modeDevelopButton.setText(w.modeDevelop);
+        modeCrystalButton.setText(w.modeCrystals);
+        modeHelpView.setTextColor(p.sub);
+        patchCaptionView.setTextColor(p.sub);
+        renderMetaView.setTextColor(p.sub);
+
+        previewView.setPalette(p);
+        emptyTitleView.setText(w.emptyTitle);
+        emptyTitleView.setTextColor(p.ink);
+        emptyBodyView.setText(w.emptyBody);
+        emptyBodyView.setTextColor(p.sub);
+        styleButton(emptyOpenButton, p, true, false);
+        emptyOpenButton.setText(w.openPhoto);
+
+        busyBanner.setBackground(UiStyle.panel(this, p.lift, p.line, 10));
+        busyTextView.setTextColor(p.ink);
+        styleButton(cancelButton, p, false, false);
+        cancelButton.setText(w.cancel);
+
+        errorBanner.setBackground(UiStyle.panel(this, p.errorBg, p.errorInk, 10));
+        errorTextView.setTextColor(p.errorInk);
+        styleButton(retryButton, p, true, false);
+        retryButton.setText(w.retry);
+
+        noticeBanner.setBackground(UiStyle.panel(this, p.lift, p.line, 10));
+        noticeTextView.setTextColor(p.ink);
+
+        cameraCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
+        cameraSectionTitle.setText(w.sectionCamera);
+        cameraSectionTitle.setTextColor(p.sub);
+        evLabelView.setText(w.exposureLabel);
+        evLabelView.setTextColor(p.ink);
+        evHelpView.setText(w.exposureHelp);
+        evHelpView.setTextColor(p.sub);
+        tintSeekBar(evSeekBar, p, true);
+
+        filmCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
+        filmSectionTitle.setText(w.sectionFilm);
+        filmSectionTitle.setTextColor(p.sub);
+        stockLabelView.setText(w.filmStockLabel);
+        stockLabelView.setTextColor(p.ink);
+        stockHelpView.setText(w.filmStockHelp);
+        stockHelpView.setTextColor(p.sub);
+        styleButton(stockPickerButton, p, false, false);
+
+        developmentLabelView.setText(w.developmentLabel);
+        developmentLabelView.setTextColor(p.ink);
+        developmentHelpView.setText(w.developmentHelp);
+        developmentHelpView.setTextColor(p.sub);
+
+        grainLabelView.setText(w.grainLabel);
+        grainLabelView.setTextColor(p.ink);
+        grainHelpView.setText(w.grainHelp);
+        grainHelpView.setTextColor(p.sub);
+        grainCrystalNoticeView.setBackground(UiStyle.panel(this, p.pit, p.line, 8));
+        grainCrystalNoticeView.setTextColor(p.ink);
+        grainCrystalNoticeView.setText(w.grainDisabledCrystal);
+
+        seedLabelView.setText(w.seedLabel);
+        seedLabelView.setTextColor(p.ink);
+        seedValueView.setTextColor(p.sub);
+        seedHelpView.setText(w.seedHelp);
+        seedHelpView.setTextColor(p.sub);
+        styleButton(nextSeedButton, p, false, false);
+        nextSeedButton.setText(w.nextSeed);
+
+        printCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
+        printSectionTitle.setText(w.sectionPrint);
+        printSectionTitle.setTextColor(p.sub);
+        slideNoteView.setText(w.slideNoPrint);
+        slideNoteView.setTextColor(p.sub);
+        printLabelView.setText(w.printLabel);
+        printLabelView.setTextColor(p.ink);
+        printHelpView.setText(w.printHelp);
+        printHelpView.setTextColor(p.sub);
+        styleButton(printPickerButton, p, false, false);
+        gradeLabelView.setText(w.gradeLabel);
+        gradeLabelView.setTextColor(p.ink);
+        gradeHelpView.setText(w.gradeHelp);
+        gradeHelpView.setTextColor(p.sub);
+
+        styleButton(resetButton, p, false, false);
+        resetButton.setText(w.resetRealFilm);
+    }
+
+    private void updateSystemBars(ThemePalette p) {
+        if (getWindow() == null) {
+            return;
+        }
+        getWindow().setStatusBarColor(p.body);
+        getWindow().setNavigationBarColor(p.body);
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController ctrl = decor.getWindowInsetsController();
+            if (ctrl != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                ctrl.setSystemBarsAppearance(p.dark ? 0 : mask, mask);
+            }
+        } else {
+            @SuppressWarnings("deprecation")
+            int flags = decor.getSystemUiVisibility();
+            @SuppressWarnings("deprecation")
+            int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            @SuppressWarnings("deprecation")
+            int updated = p.dark ? (flags & ~lightFlags) : (flags | lightFlags);
+            @SuppressWarnings("deprecation")
+            int unused = updated;
+            decor.setSystemUiVisibility(unused);
+        }
+    }
+
+    private void styleButton(Button b, ThemePalette p, boolean primary, boolean selected) {
+        b.setBackground(UiStyle.button(this, p, primary, selected));
+        int textColor = primary ? p.keyInk : p.ink;
+        b.setTextColor(b.isEnabled() ? textColor : UiStyle.blend(p.body, textColor, 0.45f));
+    }
+
+    private void tintSeekBar(SeekBar sb, ThemePalette p, boolean enabled) {
+        int thumbColor = enabled ? p.ink : p.sub;
+        int trackColor = enabled ? p.mark : p.sub;
+        sb.setThumbTintList(ColorStateList.valueOf(thumbColor));
+        sb.setProgressTintList(ColorStateList.valueOf(trackColor));
+        sb.setProgressBackgroundTintList(ColorStateList.valueOf(p.line));
+        sb.setAlpha(enabled ? 1.0f : 0.45f);
+    }
+
+    @Override
+    public void onSnapshot(RenderController.UiSnapshot snap) {
+        lastSnapshot = snap;
+        bindSnapshot(snap);
+    }
+
+    private void bindSnapshot(RenderController.UiSnapshot snap) {
+        bindingControls = true;
+        try {
+            Strings w = str();
+            ThemePalette p = pal();
+            RenderController.RenderSettings s = snap.settings;
+            WireModels.Catalog catalog = snap.catalog;
+            WireModels.FilmInfo film = catalog != null ? catalog.findFilm(s.filmId) : null;
+            boolean crystalMode = WireModels.MODE_CRYSTAL.equals(s.mode);
+
+            // Header title & subtitle
+            if (film != null) {
+                headerTitle.setText(film.cleanName());
+                StringBuilder sub = new StringBuilder();
+                sub.append(film.maker);
+                if (!film.isoLabel().isEmpty()) {
+                    sub.append(" · ").append(film.isoLabel());
+                }
+                sub.append(" · ").append(film.process);
+                if (!film.isMeasured()) {
+                    sub.append(" · ").append(w.estimated);
+                }
+                if (snap.sourceDisplayName != null) {
+                    sub.append(" · ").append(snap.sourceDisplayName);
+                }
+                headerSubtitle.setText(sub.toString());
+            } else {
+                headerTitle.setText(w.appName);
+                headerSubtitle.setText(snap.sourceDisplayName != null ? snap.sourceDisplayName : w.noPhoto);
+            }
+
+            // Save button enabled only when a retained render exists and not currently saving
+            boolean canSave = snap.rendered != null
+                    && snap.rendered.outputFile != null
+                    && snap.rendered.outputFile.isFile()
+                    && snap.busy != RenderController.BusyState.SAVING;
+            saveButton.setEnabled(canSave);
+            styleButton(saveButton, p, false, false);
+
+            // Mode toggle styling
+            styleChip(modeDevelopButton, p, !crystalMode, false);
+            styleChip(modeCrystalButton, p, crystalMode, false);
+            modeDevelopButton.setSelected(!crystalMode);
+            modeCrystalButton.setSelected(crystalMode);
+            modeHelpView.setText(crystalMode ? w.modeCrystalsHelp : w.modeDevelopHelp);
+
+            // Preview image & empty state
+            if (snap.rendered != null && snap.rendered.bitmap != null) {
+                boolean renderedStatistical = WireModels.MODE_STATISTICAL.equals(snap.rendered.result.mode);
+                emptyStateOverlay.setVisibility(View.GONE);
+                previewView.setRenderedImage(
+                        snap.rendered.bitmap,
+                        renderedStatistical,
+                        renderedStatistical ? w.previewAltStatistical : w.previewAltCrystal
+                );
+                patchCaptionView.setVisibility(View.VISIBLE);
+                patchCaptionView.setText(renderedStatistical ? w.centerPatchCaption : w.crystalPatchCaption);
+                renderMetaView.setVisibility(View.VISIBLE);
+                renderMetaView.setText(w.formatRenderSummary(snap.rendered.result, catalog));
+            } else {
+                previewView.setRenderedImage(null, false, w.noPhoto);
+                emptyStateOverlay.setVisibility(snap.inputFile == null ? View.VISIBLE : View.GONE);
+                patchCaptionView.setVisibility(View.GONE);
+                renderMetaView.setVisibility(View.GONE);
+            }
+
+            // Busy banner
+            if (snap.busy != RenderController.BusyState.IDLE) {
+                busyBanner.setVisibility(View.VISIBLE);
+                switch (snap.busy) {
+                    case LOADING_PROFILES:
+                        busyTextView.setText(w.loadingProfiles);
+                        break;
+                    case IMPORTING_PHOTO:
+                        busyTextView.setText(w.loadingPhoto);
+                        break;
+                    case RENDERING_CRYSTAL:
+                        busyTextView.setText(w.developingCrystals);
+                        break;
+                    case SAVING:
+                        busyTextView.setText(w.savingPhoto);
+                        break;
+                    default:
+                        busyTextView.setText(w.developingStatistical);
+                        break;
+                }
+                cancelButton.setVisibility(snap.isRendering() ? View.VISIBLE : View.GONE);
+            } else {
+                busyBanner.setVisibility(View.GONE);
+            }
+
+            // Error banner
+            if (snap.error != null) {
+                errorBanner.setVisibility(View.VISIBLE);
+                errorTextView.setText(formatErrorMessage(snap.error, w));
+                retryButton.setVisibility(snap.error.retryable ? View.VISIBLE : View.GONE);
+            } else {
+                errorBanner.setVisibility(View.GONE);
+            }
+
+            // Notice banner
+            if (snap.noticeKind == RenderController.NoticeKind.CANCELLED) {
+                noticeBanner.setVisibility(View.VISIBLE);
+                noticeTextView.setText(w.renderCancelled);
+            } else if (snap.noticeKind == RenderController.NoticeKind.SAVED) {
+                noticeBanner.setVisibility(View.VISIBLE);
+                noticeTextView.setText(w.savedPrefix + (snap.noticeArg != null ? snap.noticeArg : ""));
+            } else {
+                noticeBanner.setVisibility(View.GONE);
+            }
+
+            // Camera: Exposure
+            if (!draggingEv) {
+                evSeekBar.setProgress(progressFromEv(s.ev));
+            }
+            updateEvReadout(s.ev);
+            evSeekBar.setContentDescription(w.exposureLabel + " " + Strings.formatSignedEv(s.ev));
+
+            // Film: Stock picker, group chips, stock chips
+            boolean hasCatalog = catalog != null && !catalog.films.isEmpty();
+            stockPickerButton.setEnabled(hasCatalog);
+            if (film != null) {
+                String label = film.fullDisplayName()
+                        + (film.isoLabel().isEmpty() ? "" : (" · " + film.isoLabel()))
+                        + (film.isMeasured() ? "" : (" · " + w.estimated));
+                stockPickerButton.setText(label + "  ▾");
+            } else {
+                stockPickerButton.setText(w.loadingProfiles);
+            }
+            styleButton(stockPickerButton, p, false, false);
+            rebuildGroupChips(w, p);
+            rebuildStockChips(catalog, film, w, p);
+
+            // Film: Development (show ONLY when > 1 development applies)
+            if (film != null && film.developments.size() > 1) {
+                developmentContainer.setVisibility(View.VISIBLE);
+                rebuildDevelopmentChips(film, s.development, w, p);
+            } else {
+                developmentContainer.setVisibility(View.GONE);
+            }
+
+            // Film: Grain (explicitly DISABLED with explanation in Inspect crystals mode)
+            boolean grainEnabled = !crystalMode;
+            grainSeekBar.setEnabled(grainEnabled);
+            grainValueButton.setEnabled(grainEnabled);
+            tintSeekBar(grainSeekBar, p, grainEnabled);
+            if (!draggingGrain) {
+                grainSeekBar.setProgress(progressFromGrain(s.grain));
+            }
+            updateGrainReadout(s.grain, grainEnabled);
+            grainSeekBar.setContentDescription(grainEnabled
+                    ? (w.grainLabel + " " + Strings.formatGrain(s.grain))
+                    : w.grainDisabledCrystal);
+            grainCrystalNoticeView.setVisibility(crystalMode ? View.VISIBLE : View.GONE);
+
+            // Film: Grain sample seed
+            seedValueView.setText("#" + s.seed);
+
+            // Print section: Show only what applies to the chosen film
+            if (film == null) {
+                printCard.setVisibility(View.GONE);
+            } else if (film.reversal) {
+                printCard.setVisibility(View.VISIBLE);
+                slideNoteView.setVisibility(View.VISIBLE);
+                printControlsContainer.setVisibility(View.GONE);
+            } else {
+                List<WireModels.PrintInfo> compatible = catalog.compatiblePrints(film);
+                if (compatible.isEmpty()) {
+                    printCard.setVisibility(View.GONE);
+                } else {
+                    printCard.setVisibility(View.VISIBLE);
+                    slideNoteView.setVisibility(View.GONE);
+                    printControlsContainer.setVisibility(View.VISIBLE);
+
+                    WireModels.PrintInfo activePrint = catalog.findPrint(s.printId);
+                    if (activePrint == null) {
+                        activePrint = compatible.get(0);
+                    }
+                    String printText = activePrint.fullDisplayName()
+                            + (activePrint.isMeasured() ? "" : (" · " + w.estimated));
+                    printPickerButton.setText(printText + (compatible.size() > 1 ? "  ▾" : ""));
+                    printPickerButton.setEnabled(compatible.size() > 1);
+                    styleButton(printPickerButton, p, false, false);
+
+                    if (activePrint.grades.size() > 1) {
+                        gradeContainer.setVisibility(View.VISIBLE);
+                        rebuildGradeChips(activePrint, s.grade, w, p);
+                    } else {
+                        gradeContainer.setVisibility(View.GONE);
+                    }
+                }
+            }
+
+            // Reset button enabled when catalog is ready
+            resetButton.setEnabled(hasCatalog);
+            styleButton(resetButton, p, false, false);
+        } finally {
+            bindingControls = false;
+        }
+    }
+
+    private void rebuildGroupChips(Strings w, ThemePalette p) {
+        groupChipsRow.removeAllViews();
+        for (int i = 0; i < w.groups.length; i++) {
+            final int groupIdx = i;
+            Button chip = makeChipButton(w.groups[i], selectedGroup == groupIdx, p);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedGroup = groupIdx;
+                    if (lastSnapshot != null) {
+                        bindSnapshot(lastSnapshot);
+                    }
+                }
+            });
+            groupChipsRow.addView(chip);
+        }
+    }
+
+    private void rebuildStockChips(
+            WireModels.Catalog catalog,
+            WireModels.FilmInfo activeFilm,
+            Strings w,
+            ThemePalette p
+    ) {
+        stockChipsRow.removeAllViews();
+        if (catalog == null) {
+            return;
+        }
+        for (int i = 0; i < catalog.films.size(); i++) {
+            final WireModels.FilmInfo f = catalog.films.get(i);
+            if (selectedGroup != WireModels.FilmInfo.GROUP_ALL && f.group() != selectedGroup) {
+                continue;
+            }
+            boolean isSelected = activeFilm != null && activeFilm.id.equals(f.id);
+            String label = f.cleanName();
+            if (!f.isMeasured()) {
+                label = label + " (" + w.estimated + ")";
+            }
+            Button chip = makeChipButton(label, isSelected, p);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectFilm(f);
+                }
+            });
+            stockChipsRow.addView(chip);
+        }
+    }
+
+    private void rebuildDevelopmentChips(
+            WireModels.FilmInfo film,
+            int activeDev,
+            Strings w,
+            ThemePalette p
+    ) {
+        developmentChipsRow.removeAllViews();
+        for (int i = 0; i < film.developments.size(); i++) {
+            final int devIdx = i;
+            String label = w.shortDevelopment(film.developments.get(i));
+            Button chip = makeChipButton(label, activeDev == devIdx, p);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RenderController.RenderSettings cur = controller.snapshot().settings;
+                    controller.updateSettings(new RenderController.RenderSettings(
+                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed
+                    ), true);
+                }
+            });
+            developmentChipsRow.addView(chip);
+        }
+    }
+
+    private void rebuildGradeChips(
+            WireModels.PrintInfo print,
+            int activeGrade,
+            Strings w,
+            ThemePalette p
+    ) {
+        gradeChipsRow.removeAllViews();
+        List<Integer> order = print.sortedGradeIndices();
+        for (int i = 0; i < order.size(); i++) {
+            final int gradeIdx = order.get(i).intValue();
+            String label = w.shortGrade(print.grades.get(gradeIdx));
+            Button chip = makeChipButton(label, activeGrade == gradeIdx, p);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RenderController.RenderSettings cur = controller.snapshot().settings;
+                    controller.updateSettings(new RenderController.RenderSettings(
+                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed
+                    ), true);
+                }
+            });
+            gradeChipsRow.addView(chip);
+        }
+    }
+
+    private Button makeChipButton(String text, boolean selected, ThemePalette p) {
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setMinHeight(UiStyle.dp(this, 44));
+        b.setMinimumHeight(UiStyle.dp(this, 44));
+        b.setMinWidth(UiStyle.dp(this, 48));
+        b.setPadding(UiStyle.dp(this, 12), UiStyle.dp(this, 6), UiStyle.dp(this, 12), UiStyle.dp(this, 6));
+        b.setFocusable(true);
+        b.setSelected(selected);
+        styleChip(b, p, selected, false);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = UiStyle.dp(this, 6);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void styleChip(Button b, ThemePalette p, boolean selected, boolean accentBorder) {
+        b.setBackground(UiStyle.chip(this, p, selected, accentBorder));
+        b.setTextColor(selected ? p.keyInk : p.ink);
+    }
+
+    private void updateEvReadout(double ev) {
+        ThemePalette p = pal();
+        boolean moved = Math.abs(ev - WireModels.DEFAULT_EV) > 1e-4;
+        evValueButton.setText(Strings.formatSignedEv(ev));
+        evValueButton.setBackground(UiStyle.button(this, p, false, false));
+        evValueButton.setTextColor(moved ? p.markInk : p.sub);
+        evValueButton.setContentDescription(str().exposureLabel + " " + Strings.formatSignedEv(ev) + ". " + str().resetRealFilm);
+    }
+
+    private void updateGrainReadout(double grain, boolean enabled) {
+        ThemePalette p = pal();
+        boolean moved = enabled && Math.abs(grain - WireModels.DEFAULT_GRAIN) > 1e-4;
+        grainValueButton.setText(Strings.formatGrain(grain));
+        grainValueButton.setBackground(UiStyle.button(this, p, false, false));
+        grainValueButton.setTextColor(enabled ? (moved ? p.markInk : p.sub) : UiStyle.blend(p.body, p.sub, 0.45f));
+        grainValueButton.setContentDescription(str().grainLabel + " " + Strings.formatGrain(grain) + ". " + str().resetRealFilm);
+    }
+
+    private void selectMode(String mode) {
+        RenderController.RenderSettings cur = controller.snapshot().settings;
+        if (cur.mode.equals(mode)) {
+            return;
+        }
+        controller.updateSettings(new RenderController.RenderSettings(
+                mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed
+        ), true);
+    }
+
+    private void selectFilm(WireModels.FilmInfo film) {
+        RenderController.UiSnapshot snap = controller.snapshot();
+        RenderController.RenderSettings cur = snap.settings;
+        String resolvedPrint = snap.catalog != null
+                ? snap.catalog.resolvePrintForFilm(film, cur.printId)
+                : film.defaultPrint;
+        controller.updateSettings(new RenderController.RenderSettings(
+                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed
+        ), true);
+    }
+
+    private void applyEv(double ev, boolean renderNow) {
+        RenderController.RenderSettings cur = controller.snapshot().settings;
+        controller.updateSettings(new RenderController.RenderSettings(
+                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed
+        ), renderNow);
+    }
+
+    private void applyGrain(double grain, boolean renderNow) {
+        RenderController.RenderSettings cur = controller.snapshot().settings;
+        if (WireModels.MODE_CRYSTAL.equals(cur.mode)) {
+            return;
+        }
+        controller.updateSettings(new RenderController.RenderSettings(
+                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed
+        ), renderNow);
+    }
+
+    private static double evFromProgress(int progress) {
+        int clamped = Math.max(0, Math.min(EV_STEPS, progress));
+        double ev = -3.0 + (clamped / 3.0);
+        return Math.round(ev * 1000.0) / 1000.0;
+    }
+
+    private static int progressFromEv(double ev) {
+        return (int) Math.max(0, Math.min(EV_STEPS, Math.round((ev + 3.0) * 3.0)));
+    }
+
+    private static double grainFromProgress(int progress) {
+        int clamped = Math.max(0, Math.min(GRAIN_STEPS, progress));
+        return Math.round((clamped * 0.1) * 10.0) / 10.0;
+    }
+
+    private static int progressFromGrain(double grain) {
+        return (int) Math.max(0, Math.min(GRAIN_STEPS, Math.round(grain * 10.0)));
+    }
+
+    private void launchOpenPhotoPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
+        try {
+            startActivityForResult(intent, REQ_OPEN_PHOTO);
+        } catch (ActivityNotFoundException e) {
+            showSimpleDialog(str().openPhoto, str().errPickerUnavailable);
+        }
+    }
+
+    private void launchSavePhotoPicker() {
+        RenderController.UiSnapshot snap = controller.snapshot();
+        if (snap.rendered == null || snap.rendered.outputFile == null || !snap.rendered.outputFile.isFile()) {
+            showSimpleDialog(str().savePhoto, str().noResultToSave);
+            return;
+        }
+        String suggested = InputMedia.suggestedExportFilename(
+                snap.sourceDisplayName,
+                snap.rendered.result.film,
+                WireModels.MODE_CRYSTAL.equals(snap.rendered.result.mode)
+        );
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/jpeg");
+        intent.putExtra(Intent.EXTRA_TITLE, suggested);
+        try {
+            startActivityForResult(intent, REQ_SAVE_PHOTO);
+        } catch (ActivityNotFoundException e) {
+            showSimpleDialog(str().savePhoto, str().errPickerUnavailable);
+        }
+    }
+
+    private void showFilmPickerDialog() {
+        RenderController.UiSnapshot snap = controller.snapshot();
+        if (snap.catalog == null || snap.catalog.films.isEmpty()) {
+            return;
+        }
+        Strings w = str();
+        final List<WireModels.FilmInfo> films = snap.catalog.films;
+        String[] labels = new String[films.size()];
+        int checked = 0;
+        for (int i = 0; i < films.size(); i++) {
+            WireModels.FilmInfo f = films.get(i);
+            StringBuilder sb = new StringBuilder();
+            sb.append(f.fullDisplayName());
+            if (!f.isoLabel().isEmpty()) {
+                sb.append(" · ").append(f.isoLabel());
+            }
+            sb.append(" (").append(f.process);
+            if (!f.isMeasured()) {
+                sb.append(", ").append(w.estimated);
+            }
+            sb.append(")");
+            labels[i] = sb.toString();
+            if (f.id.equals(snap.settings.filmId)) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(w.filmStockLabel)
+                .setSingleChoiceItems(labels, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (which >= 0 && which < films.size()) {
+                            selectFilm(films.get(which));
+                        }
+                    }
+                })
+                .setNegativeButton(w.close, null)
+                .show();
+    }
+
+    private void showPrintPickerDialog() {
+        RenderController.UiSnapshot snap = controller.snapshot();
+        if (snap.catalog == null) {
+            return;
+        }
+        WireModels.FilmInfo film = snap.catalog.findFilm(snap.settings.filmId);
+        if (film == null || film.reversal) {
+            return;
+        }
+        final List<WireModels.PrintInfo> compatible = snap.catalog.compatiblePrints(film);
+        if (compatible.isEmpty()) {
+            return;
+        }
+        Strings w = str();
+        String[] labels = new String[compatible.size()];
+        int checked = 0;
+        for (int i = 0; i < compatible.size(); i++) {
+            WireModels.PrintInfo pr = compatible.get(i);
+            labels[i] = pr.fullDisplayName() + (pr.isMeasured() ? "" : (" (" + w.estimated + ")"));
+            if (pr.id.equals(snap.settings.printId)) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(w.printLabel)
+                .setSingleChoiceItems(labels, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (which >= 0 && which < compatible.size()) {
+                            RenderController.RenderSettings cur = controller.snapshot().settings;
+                            controller.updateSettings(new RenderController.RenderSettings(
+                                    cur.mode,
+                                    cur.filmId,
+                                    cur.development,
+                                    cur.ev,
+                                    cur.grain,
+                                    compatible.get(which).id,
+                                    0,
+                                    cur.seed
+                            ), true);
+                        }
+                    }
+                })
+                .setNegativeButton(w.close, null)
+                .show();
+    }
+
+    private void showAboutSourcesDialog() {
+        Strings w = str();
+        ThemePalette p = pal();
+        RenderController.UiSnapshot snap = controller.snapshot();
+        StringBuilder sb = new StringBuilder();
+        sb.append(w.aboutOfflineNote).append("\n\n");
+
+        if (snap.catalog != null) {
+            WireModels.FilmInfo film = snap.catalog.findFilm(snap.settings.filmId);
+            if (film != null) {
+                sb.append("=== ").append(w.aboutFilmSources).append(" ===\n");
+                sb.append(film.fullDisplayName())
+                        .append(" (").append(film.process).append(", ")
+                        .append(film.isMeasured() ? w.measured : w.estimated).append(")\n");
+                appendSourcesMap(sb, film.sources);
+                sb.append("\n");
+            }
+            if (snap.settings.printId != null) {
+                WireModels.PrintInfo pr = snap.catalog.findPrint(snap.settings.printId);
+                if (pr != null) {
+                    sb.append("=== ").append(w.aboutPrintSources).append(" ===\n");
+                    sb.append(pr.fullDisplayName())
+                            .append(" (").append(pr.isMeasured() ? w.measured : w.estimated).append(")\n");
+                    appendSourcesMap(sb, pr.sources);
+                    sb.append("\n");
+                }
+            }
+        }
+
+        if (snap.assets != null) {
+            appendDocFile(sb, w.aboutLicensesTitle, snap.assets.licensesFile);
+            appendDocFile(sb, w.aboutChangelogTitle, snap.assets.changelogFile);
+            appendDocFile(sb, w.aboutSpektrafilmTitle, snap.assets.spektrafilmLicenseFile);
+        }
+
+        ScrollView sv = new ScrollView(this);
+        int pad = UiStyle.dp(this, 16);
+        TextView tv = new TextView(this);
+        tv.setPadding(pad, pad, pad, pad);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTextColor(p.ink);
+        tv.setBackgroundColor(p.lift);
+        tv.setTextIsSelectable(true);
+        tv.setText(sb.toString());
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this)
+                .setTitle(w.aboutTitle)
+                .setView(sv)
+                .setPositiveButton(w.close, null)
+                .show();
+    }
+
+    private static void appendSourcesMap(StringBuilder sb, Map<String, String> sources) {
+        if (sources == null || sources.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, String> e : sources.entrySet()) {
+            sb.append("• ").append(e.getKey()).append(": ").append(e.getValue()).append("\n");
+        }
+    }
+
+    private static void appendDocFile(StringBuilder sb, String title, File file) {
+        if (file == null || !file.isFile()) {
+            return;
+        }
+        try {
+            String text = ProfileAssets.readUtf8File(file).trim();
+            if (!text.isEmpty()) {
+                sb.append("=== ").append(title).append(" ===\n");
+                sb.append(text).append("\n\n");
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void showSimpleDialog(String title, String message) {
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setPositiveButton(str().close, null)
+                .show();
+    }
+
+    private static String formatErrorMessage(RenderController.ErrorState err, Strings w) {
+        switch (err.category) {
+            case INPUT_RAW_UNSUPPORTED:
+                return w.errRawNotSupported;
+            case INPUT_FORMAT_UNSUPPORTED:
+                return w.errFormatNotSupported;
+            case INPUT_TOO_LARGE:
+                return w.errFileTooLarge;
+            case INPUT_IO:
+                return w.errReadFailed + formatDetailSuffix(err);
+            case ASSETS_OR_CATALOG:
+                return w.errNoProfiles + formatDetailSuffix(err);
+            case SAVE_FAILED:
+                return w.saveFailed + formatDetailSuffix(err);
+            case RENDER_FAILED:
+            default:
+                if ("decode_failed".equals(err.code)) {
+                    return w.errDecodeOutput;
+                }
+                return (err.detail != null && !err.detail.isEmpty())
+                        ? (err.code != null && !err.code.isEmpty() ? ("[" + err.code + "] " + err.detail) : err.detail)
+                        : w.errReadFailed;
+        }
+    }
+
+    private static String formatDetailSuffix(RenderController.ErrorState err) {
+        if (err.detail == null || err.detail.isEmpty()) {
+            return "";
+        }
+        return "\n(" + err.detail + ")";
+    }
+}
