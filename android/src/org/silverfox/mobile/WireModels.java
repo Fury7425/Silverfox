@@ -26,6 +26,13 @@ public final class WireModels {
     private WireModels() {
     }
 
+    /**
+     * Keeps wire seed as a nonzero signed 32-bit integer ({@code i32}); maps only {@code 0} to {@link #DEFAULT_SEED}.
+     */
+    public static int normalizeSeed(int seed) {
+        return seed != 0 ? seed : DEFAULT_SEED;
+    }
+
     public static final class WireException extends Exception {
         public final String code;
         public final String wireMessage;
@@ -386,7 +393,7 @@ public final class WireModels {
             this.grain = clampFinite(grain, MIN_GRAIN, MAX_GRAIN, DEFAULT_GRAIN);
             this.printId = (printId == null || printId.isEmpty()) ? null : printId;
             this.grade = Math.max(0, grade);
-            this.seed = seed >= 1 ? seed : DEFAULT_SEED;
+            this.seed = normalizeSeed(seed);
         }
 
         private static double clampFinite(double v, double lo, double hi, double def) {

@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,6 +32,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * and holds only the application {@link Context} so Activities are never leaked.
  */
 public final class RenderController {
+    public static final long NO_GENERATION = 0L;
 
     public enum BusyState {
         IDLE,
@@ -86,7 +88,7 @@ public final class RenderController {
             this.grain = clamp(grain, WireModels.MIN_GRAIN, WireModels.MAX_GRAIN, WireModels.DEFAULT_GRAIN);
             this.printId = (printId == null || printId.isEmpty()) ? null : printId;
             this.grade = Math.max(0, grade);
-            this.seed = seed >= 1 ? seed : WireModels.DEFAULT_SEED;
+            this.seed = WireModels.normalizeSeed(seed);
         }
 
         public static RenderSettings defaults() {
@@ -136,26 +138,77 @@ public final class RenderController {
             if (v > hi) {
                 return hi;
             }
-            return v;
+            return v == 0.0 ? 0.0 : v;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof RenderSettings)) {
+                return false;
+            }
+            RenderSettings other = (RenderSettings) obj;
+            return development == other.development
+                    && Double.compare(ev, other.ev) == 0
+                    && Double.compare(grain, other.grain) == 0
+                    && grade == other.grade
+                    && seed == other.seed
+                    && Objects.equals(mode, other.mode)
+                    && Objects.equals(filmId, other.filmId)
+                    && Objects.equals(printId, other.printId);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(
+                    mode,
+                    filmId,
+                    Integer.valueOf(development),
+                    Double.valueOf(ev),
+                    Double.valueOf(grain),
+                    printId,
+                    Integer.valueOf(grade),
+                    Integer.valueOf(seed)
+            );
         }
     }
 
     public static final class RenderedOutput {
+        public final long generation;
         public final File outputFile;
         public final Bitmap bitmap;
         public final WireModels.RenderResult result;
         public final RenderSettings producedBy;
+        public final File sourceInputFile;
 
         public RenderedOutput(
+                long generation,
                 File outputFile,
                 Bitmap bitmap,
                 WireModels.RenderResult result,
-                RenderSettings producedBy
+                RenderSettings producedBy,
+                File sourceInputFile
         ) {
+            this.generation = generation;
             this.outputFile = outputFile;
             this.bitmap = bitmap;
             this.result = result;
             this.producedBy = producedBy;
+            this.sourceInputFile = sourceInputFile;
+        }
+    }
+
+    public static final class ExportTarget {
+        public final long generation;
+        public final RenderedOutput output;
+        public final String sourceDisplayName;
+
+        public ExportTarget(long generation, RenderedOutput output, String sourceDisplayName) {
+            this.generation = generation;
+            this.output = output;
+            this.sourceDisplayName = sourceDisplayName;
         }
     }
 
@@ -180,6 +233,8 @@ public final class RenderController {
         public final String sourceDisplayName;
         public final RenderSettings settings;
         public final RenderedOutput rendered;
+        public final long currentGeneration;
+        public final boolean canSave;
         public final BusyState busy;
         public final ErrorState error;
         public final NoticeKind noticeKind;
@@ -193,6 +248,8 @@ public final class RenderController {
                 String sourceDisplayName,
                 RenderSettings settings,
                 RenderedOutput rendered,
+                long currentGeneration,
+                boolean canSave,
                 BusyState busy,
                 ErrorState error,
                 NoticeKind noticeKind,
@@ -205,6 +262,8 @@ public final class RenderController {
             this.sourceDisplayName = sourceDisplayName;
             this.settings = settings;
             this.rendered = rendered;
+            this.currentGeneration = currentGeneration;
+            this.canSave = canSave;
             this.busy = busy;
             this.error = error;
             this.noticeKind = noticeKind;
@@ -271,6 +330,8 @@ public final class RenderController {
     private FailedOp lastFailedOp = FailedOp.NONE;
     private Uri lastFailedImportUri;
     private Uri lastFailedSaveUri;
+    private long lastFailedSaveGeneration = NO_GENERATION;
+    private long pendingSaveGeneration = NO_GENERATION;
 
     public RenderController(Context context) {
         this.appContext = context.getApplicationContext();
@@ -305,7 +366,78 @@ public final class RenderController {
         }
     }
 
+    private boolean isRenderedExportableLocked(long expectedGeneration) {
+        if (shutDown || busy != BusyState.IDLE) {
+            return false;
+        }
+        if (rendered == null || rendered.outputFile == null || !rendered.outputFile.isFile()) {
+            return false;
+        }
+        if (inputFile == null || !inputFile.isFile()) {
+            return false;
+        }
+        long currentGen = activeGeneration.get();
+        if (rendered.generation <= NO_GENERATION || rendered.generation != currentGen) {
+            return false;
+        }
+        if (expectedGeneration > NO_GENERATION && rendered.generation != expectedGeneration) {
+            return false;
+        }
+        if (rendered.producedBy == null || !rendered.producedBy.equals(settings)) {
+            return false;
+        }
+        if (rendered.sourceInputFile != null && !rendered.sourceInputFile.equals(inputFile)) {
+            return false;
+        }
+        return true;
+    }
+
+    private void clearSaveRetryLocked() {
+        lastFailedSaveUri = null;
+        lastFailedSaveGeneration = NO_GENERATION;
+        if (lastFailedOp == FailedOp.SAVE_URI) {
+            lastFailedOp = FailedOp.NONE;
+        }
+    }
+
+    private void clearPendingSaveLocked() {
+        pendingSaveGeneration = NO_GENERATION;
+    }
+
+    public ExportTarget beginSavePicker() {
+        synchronized (stateLock) {
+            if (!isRenderedExportableLocked(NO_GENERATION)) {
+                pendingSaveGeneration = NO_GENERATION;
+                return null;
+            }
+            pendingSaveGeneration = rendered.generation;
+            return new ExportTarget(rendered.generation, rendered, sourceDisplayName);
+        }
+    }
+
+    public long getPendingSaveGeneration() {
+        synchronized (stateLock) {
+            return pendingSaveGeneration;
+        }
+    }
+
+    public void clearPendingSaveGeneration() {
+        synchronized (stateLock) {
+            pendingSaveGeneration = NO_GENERATION;
+        }
+    }
+
+    public long consumePendingSaveGeneration() {
+        synchronized (stateLock) {
+            long gen = pendingSaveGeneration;
+            pendingSaveGeneration = NO_GENERATION;
+            return gen;
+        }
+    }
+
     private UiSnapshot buildSnapshotLocked() {
+        long currentGen = activeGeneration.get();
+        boolean exportable = isRenderedExportableLocked(NO_GENERATION);
         return new UiSnapshot(
                 assets,
                 catalog,
@@ -313,6 +445,8 @@ public final class RenderController {
                 sourceDisplayName,
                 settings,
                 rendered,
+                currentGen,
+                exportable,
                 busy,
                 error,
                 noticeKind,
@@ -348,6 +482,8 @@ public final class RenderController {
             busy = BusyState.LOADING_PROFILES;
             error = null;
             lastFailedOp = FailedOp.NONE;
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             publishLocked();
         }
 
@@ -363,13 +499,20 @@ public final class RenderController {
                     }
                     boolean shouldRender;
                     synchronized (stateLock) {
+                        RenderSettings normalized = settings.normalizeForCatalog(parsed);
+                        boolean settingsChanged = !normalized.equals(settings);
                         assets = bundle;
                         catalog = parsed;
-                        settings = settings.normalizeForCatalog(parsed);
+                        settings = normalized;
+                        if (settingsChanged) {
+                            activeGeneration.incrementAndGet();
+                            clearSaveRetryLocked();
+                            clearPendingSaveLocked();
+                        }
                         busy = BusyState.IDLE;
                         error = null;
                         lastFailedOp = FailedOp.NONE;
-                        shouldRender = (inputFile != null && inputFile.isFile() && rendered == null);
+                        shouldRender = (inputFile != null && inputFile.isFile() && (rendered == null || settingsChanged));
                         publishLocked();
                     }
                     if (shouldRender) {
@@ -400,16 +543,27 @@ public final class RenderController {
     ) {
         boolean triggerRender = false;
         synchronized (stateLock) {
+            boolean invalidated = false;
             if (restoredSettings != null) {
-                settings = restoredSettings.normalizeForCatalog(catalog);
+                RenderSettings normalized = restoredSettings.normalizeForCatalog(catalog);
+                if (!normalized.equals(settings)) {
+                    settings = normalized;
+                    invalidated = true;
+                }
             }
             if (inputFile == null && persistedInputPath != null && !persistedInputPath.isEmpty()) {
                 File f = new File(persistedInputPath);
                 if (f.isFile()) {
                     inputFile = f;
                     sourceDisplayName = persistedDisplayName;
+                    invalidated = true;
                     triggerRender = (catalog != null && assets != null);
                 }
+            }
+            if (invalidated) {
+                activeGeneration.incrementAndGet();
+                clearSaveRetryLocked();
+                clearPendingSaveLocked();
             }
             publishLocked();
         }
@@ -422,17 +576,25 @@ public final class RenderController {
         if (uri == null) {
             return;
         }
-        final long importGen = activeGeneration.incrementAndGet();
+        final long importGen;
         synchronized (stateLock) {
             if (shutDown) {
                 return;
             }
+            // Invalidate any prior rendered output eligibility immediately even if old preview remains visible.
+            importGen = activeGeneration.incrementAndGet();
             pendingRenderJob.set(null);
+            if (activeRenderFuture != null) {
+                activeRenderFuture.cancel(true);
+                activeRenderFuture = null;
+            }
             busy = BusyState.IMPORTING_PHOTO;
             error = null;
             noticeKind = NoticeKind.NONE;
             lastFailedOp = FailedOp.NONE;
             lastFailedImportUri = uri;
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             publishLocked();
         }
 
@@ -560,7 +722,14 @@ public final class RenderController {
             if (shutDown) {
                 return;
             }
-            settings = newSettings.normalizeForCatalog(catalog);
+            RenderSettings normalized = newSettings.normalizeForCatalog(catalog);
+            boolean changed = !normalized.equals(settings);
+            settings = normalized;
+            if (changed) {
+                activeGeneration.incrementAndGet();
+                clearSaveRetryLocked();
+                clearPendingSaveLocked();
+            }
             error = null;
             noticeKind = NoticeKind.NONE;
             canRender = renderNow && assets != null && catalog != null && inputFile != null && inputFile.isFile();
@@ -614,6 +783,8 @@ public final class RenderController {
             error = null;
             noticeKind = NoticeKind.NONE;
             lastFailedOp = FailedOp.NONE;
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             publishLocked();
 
             activeRenderFuture = executor.submit(new Runnable() {
@@ -674,7 +845,7 @@ public final class RenderController {
                     if (rendered != null && rendered.outputFile != null && !rendered.outputFile.equals(outFile)) {
                         oldOutput = rendered.outputFile;
                     }
-                    rendered = new RenderedOutput(outFile, decoded, result, job.settings);
+                    rendered = new RenderedOutput(job.generation, outFile, decoded, result, job.settings, job.inputFile);
                     busy = BusyState.IDLE;
                     error = null;
                     lastFailedOp = FailedOp.NONE;
@@ -728,6 +899,8 @@ public final class RenderController {
             }
             busy = BusyState.IDLE;
             error = null;
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             noticeKind = NoticeKind.CANCELLED;
             noticeArg = null;
             noticeId = noticeSeq.incrementAndGet();
@@ -735,72 +908,112 @@ public final class RenderController {
         }
     }
 
-    public void saveRenderedToUri(final Uri destinationUri) {
-        if (destinationUri == null) {
-            return;
+    public boolean saveRenderedToUri(final Uri destinationUri) {
+        final long expectedGen;
+        synchronized (stateLock) {
+            long pending = pendingSaveGeneration;
+            pendingSaveGeneration = NO_GENERATION;
+            expectedGen = pending > NO_GENERATION ? pending : activeGeneration.get();
+        }
+        return saveRenderedToUri(destinationUri, expectedGen);
+    }
+
+    public boolean saveRenderedToUri(final Uri destinationUri, final long expectedGeneration) {
+        if (destinationUri == null || expectedGeneration <= NO_GENERATION) {
+            return false;
         }
         final File sourceToCopy;
+        final long saveGeneration;
         synchronized (stateLock) {
-            if (shutDown) {
-                return;
-            }
-            if (rendered == null || rendered.outputFile == null || !rendered.outputFile.isFile()) {
-                return;
+            if (!isRenderedExportableLocked(expectedGeneration)) {
+                return false;
             }
             sourceToCopy = rendered.outputFile;
+            saveGeneration = rendered.generation;
             busy = BusyState.SAVING;
             error = null;
             noticeKind = NoticeKind.NONE;
             lastFailedOp = FailedOp.NONE;
-            lastFailedSaveUri = destinationUri;
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             publishLocked();
         }
 
         executor.submit(new Runnable() {
             @Override
             public void run() {
+                synchronized (stateLock) {
+                    if (shutDown || saveGeneration != activeGeneration.get() || busy != BusyState.SAVING) {
+                        return;
+                    }
+                }
                 try {
                     ContentResolver cr = appContext.getContentResolver();
-                    OutputStream out = cr.openOutputStream(destinationUri, "wt");
-                    if (out == null) {
-                        out = cr.openOutputStream(destinationUri);
-                    }
-                    if (out == null) {
-                        throw new IOException("Could not open destination document for writing.");
-                    }
-                    try {
+                    try (OutputStream out = openSaveOutputStream(cr, destinationUri)) {
                         InputMedia.copyFileToStream(sourceToCopy, out);
-                    } finally {
-                        try {
-                            out.close();
-                        } catch (IOException ignored) {
-                        }
                     }
                     String savedName = queryDisplayName(cr, destinationUri);
                     synchronized (stateLock) {
-                        busy = BusyState.IDLE;
-                        error = null;
-                        noticeKind = NoticeKind.SAVED;
-                        noticeArg = savedName != null ? savedName : "Silverfox.jpg";
-                        noticeId = noticeSeq.incrementAndGet();
-                        lastFailedOp = FailedOp.NONE;
-                        publishLocked();
+                        if (shutDown) {
+                            return;
+                        }
+                        if (saveGeneration == activeGeneration.get() && busy == BusyState.SAVING) {
+                            busy = BusyState.IDLE;
+                            error = null;
+                            noticeKind = NoticeKind.SAVED;
+                            noticeArg = savedName != null ? savedName : "Silverfox.jpg";
+                            noticeId = noticeSeq.incrementAndGet();
+                            lastFailedOp = FailedOp.NONE;
+                            clearSaveRetryLocked();
+                            publishLocked();
+                        } else if (busy == BusyState.SAVING) {
+                            busy = BusyState.IDLE;
+                            publishLocked();
+                        }
                     }
                 } catch (Throwable t) {
                     synchronized (stateLock) {
-                        busy = BusyState.IDLE;
-                        error = new ErrorState(
-                                ErrorCategory.SAVE_FAILED,
-                                "save_failed",
-                                t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName(),
-                                true
-                        );
-                        lastFailedOp = FailedOp.SAVE_URI;
-                        publishLocked();
+                        if (shutDown) {
+                            return;
+                        }
+                        if (saveGeneration == activeGeneration.get() && busy == BusyState.SAVING) {
+                            busy = BusyState.IDLE;
+                            boolean canRetrySave = isRenderedExportableLocked(saveGeneration);
+                            error = new ErrorState(
+                                    ErrorCategory.SAVE_FAILED,
+                                    "save_failed",
+                                    t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName(),
+                                    canRetrySave
+                            );
+                            if (canRetrySave) {
+                                lastFailedOp = FailedOp.SAVE_URI;
+                                lastFailedSaveUri = destinationUri;
+                                lastFailedSaveGeneration = saveGeneration;
+                            } else {
+                                lastFailedOp = FailedOp.NONE;
+                                clearSaveRetryLocked();
+                            }
+                            publishLocked();
+                        } else if (busy == BusyState.SAVING) {
+                            busy = BusyState.IDLE;
+                            publishLocked();
+                        }
                     }
                 }
             }
         });
+        return true;
+    }
+
+    private static OutputStream openSaveOutputStream(ContentResolver cr, Uri destinationUri) throws IOException {
+        OutputStream out = cr.openOutputStream(destinationUri, "wt");
+        if (out == null) {
+            out = cr.openOutputStream(destinationUri);
+        }
+        if (out == null) {
+            throw new IOException("Could not open destination document for writing.");
+        }
+        return out;
     }
 
     private static String queryDisplayName(ContentResolver cr, Uri uri) {
@@ -826,10 +1039,16 @@ public final class RenderController {
         FailedOp op;
         Uri importUri;
         Uri saveUri;
+        long saveGen;
         synchronized (stateLock) {
             op = lastFailedOp;
             importUri = lastFailedImportUri;
             saveUri = lastFailedSaveUri;
+            saveGen = lastFailedSaveGeneration;
+            if (op == FailedOp.SAVE_URI && (saveUri == null || saveGen <= NO_GENERATION || !isRenderedExportableLocked(saveGen))) {
+                clearSaveRetryLocked();
+                return;
+            }
         }
         switch (op) {
             case BOOTSTRAP:
@@ -844,8 +1063,8 @@ public final class RenderController {
                 enqueueRender();
                 break;
             case SAVE_URI:
-                if (saveUri != null) {
-                    saveRenderedToUri(saveUri);
+                if (saveUri != null && saveGen > NO_GENERATION) {
+                    saveRenderedToUri(saveUri, saveGen);
                 }
                 break;
             default:
@@ -858,6 +1077,8 @@ public final class RenderController {
             shutDown = true;
             activeGeneration.incrementAndGet();
             pendingRenderJob.set(null);
+            clearSaveRetryLocked();
+            clearPendingSaveLocked();
             listener = null;
         }
         executor.shutdownNow();

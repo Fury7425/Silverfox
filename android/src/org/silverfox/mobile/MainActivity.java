@@ -61,9 +61,11 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final String STATE_PRINT = "print";
     private static final String STATE_GRADE = "grade";
     private static final String STATE_SEED = "seed";
+    private static final String STATE_PENDING_SAVE_GEN = "pending_save_gen";
 
     private RenderController controller;
     private RenderController.UiSnapshot lastSnapshot;
+    private long pendingSaveGeneration = RenderController.NO_GENERATION;
 
     private boolean korean;
     private boolean darkTheme;
@@ -175,8 +177,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
         Object retained = getLastNonConfigurationInstance();
         if (retained instanceof RenderController) {
             controller = (RenderController) retained;
+            long savedGen = savedInstanceState != null
+                    ? savedInstanceState.getLong(STATE_PENDING_SAVE_GEN, RenderController.NO_GENERATION)
+                    : RenderController.NO_GENERATION;
+            pendingSaveGeneration = savedGen > RenderController.NO_GENERATION
+                    ? savedGen
+                    : controller.getPendingSaveGeneration();
         } else {
             controller = new RenderController(this);
+            pendingSaveGeneration = RenderController.NO_GENERATION;
             if (savedInstanceState != null) {
                 RenderController.RenderSettings restored = new RenderController.RenderSettings(
                         savedInstanceState.getString(STATE_MODE, WireModels.MODE_STATISTICAL),
@@ -214,6 +223,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
         outState.putBoolean(STATE_KO, korean);
         outState.putBoolean(STATE_DARK, darkTheme);
         outState.putInt(STATE_GROUP, selectedGroup);
+        long saveGenToPersist = pendingSaveGeneration > RenderController.NO_GENERATION
+                ? pendingSaveGeneration
+                : (controller != null ? controller.getPendingSaveGeneration() : RenderController.NO_GENERATION);
+        outState.putLong(STATE_PENDING_SAVE_GEN, saveGenToPersist);
 
         RenderController.UiSnapshot snap = controller != null ? controller.snapshot() : lastSnapshot;
         if (snap != null) {
@@ -268,15 +281,35 @@ public final class MainActivity extends Activity implements RenderController.Lis
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_PHOTO) {
+            long expectedGen = takePendingSaveGeneration();
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                return;
+            }
+            if (!controller.saveRenderedToUri(data.getData(), expectedGen)) {
+                RenderController.UiSnapshot snap = controller.snapshot();
+                if (!isFinishing() && snap.busy == RenderController.BusyState.IDLE) {
+                    showSimpleDialog(str().savePhoto, str().noResultToSave);
+                }
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
         Uri uri = data.getData();
         if (requestCode == REQ_OPEN_PHOTO) {
             controller.importPhotoUri(uri);
-        } else if (requestCode == REQ_SAVE_PHOTO) {
-            controller.saveRenderedToUri(uri);
         }
+    }
+
+    private long takePendingSaveGeneration() {
+        long localGen = pendingSaveGeneration;
+        pendingSaveGeneration = RenderController.NO_GENERATION;
+        long controllerGen = controller != null
+                ? controller.consumePendingSaveGeneration()
+                : RenderController.NO_GENERATION;
+        return localGen > RenderController.NO_GENERATION ? localGen : controllerGen;
     }
 
     private Strings str() {
@@ -909,7 +942,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
             public void onClick(View v) {
                 RenderController.UiSnapshot snap = controller.snapshot();
                 RenderController.RenderSettings cur = snap.settings;
-                int next = cur.seed >= Integer.MAX_VALUE ? 1 : (cur.seed + 1);
+                int next = cur.seed == Integer.MAX_VALUE ? 1 : (cur.seed + 1);
+                if (next == 0) {
+                    next = 1;
+                }
                 controller.updateSettings(new RenderController.RenderSettings(
                         cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, next
                 ), true);
@@ -1050,7 +1086,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         Button b = makeActionButton();
         b.setMinHeight(UiStyle.dp(this, 40));
         b.setMinimumHeight(UiStyle.dp(this, 40));
-        b.setPadding(UiStyle.dp(this, 10), UiStyle.dp(4), UiStyle.dp(10), UiStyle.dp(4));
+        b.setPadding(UiStyle.dp(this, 10), UiStyle.dp(this, 4), UiStyle.dp(this, 10), UiStyle.dp(this, 4));
         return b;
     }
 
@@ -1270,12 +1306,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 headerSubtitle.setText(snap.sourceDisplayName != null ? snap.sourceDisplayName : w.noPhoto);
             }
 
-            // Save button enabled only when a retained render exists and not currently saving
-            boolean canSave = snap.rendered != null
-                    && snap.rendered.outputFile != null
-                    && snap.rendered.outputFile.isFile()
-                    && snap.busy != RenderController.BusyState.SAVING;
-            saveButton.setEnabled(canSave);
+            // Save button enabled only when the current generation's render matches active settings and controller is idle
+            saveButton.setEnabled(snap.canSave);
             styleButton(saveButton, p, false, false);
 
             // Mode toggle styling
@@ -1652,23 +1684,29 @@ public final class MainActivity extends Activity implements RenderController.Lis
     }
 
     private void launchSavePhotoPicker() {
-        RenderController.UiSnapshot snap = controller.snapshot();
-        if (snap.rendered == null || snap.rendered.outputFile == null || !snap.rendered.outputFile.isFile()) {
-            showSimpleDialog(str().savePhoto, str().noResultToSave);
+        RenderController.ExportTarget target = controller.beginSavePicker();
+        if (target == null) {
+            RenderController.UiSnapshot snap = controller.snapshot();
+            if (snap.busy == RenderController.BusyState.IDLE) {
+                showSimpleDialog(str().savePhoto, str().noResultToSave);
+            }
             return;
         }
         String suggested = InputMedia.suggestedExportFilename(
-                snap.sourceDisplayName,
-                snap.rendered.result.film,
-                WireModels.MODE_CRYSTAL.equals(snap.rendered.result.mode)
+                target.sourceDisplayName,
+                target.output.result.film,
+                WireModels.MODE_CRYSTAL.equals(target.output.result.mode)
         );
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/jpeg");
         intent.putExtra(Intent.EXTRA_TITLE, suggested);
+        pendingSaveGeneration = target.generation;
         try {
             startActivityForResult(intent, REQ_SAVE_PHOTO);
         } catch (ActivityNotFoundException e) {
+            pendingSaveGeneration = RenderController.NO_GENERATION;
+            controller.clearPendingSaveGeneration();
             showSimpleDialog(str().savePhoto, str().errPickerUnavailable);
         }
     }
