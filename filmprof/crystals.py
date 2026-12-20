@@ -80,7 +80,7 @@ def read_sizes(h, p, cap, n_of, absorb):
     for _ in range(15):
         c = CENTRE-np.log10(cap*area(d)*light); B = ndtr((h[:, None]-c)/WIDTH)
         q, _ = nnls(np.r_[B, .03*np.eye(len(d))], np.r_[p, np.zeros(len(d))]); light = .5*light+.5*shading(n_of(np.clip(d, *REAL), q), np.clip(d, *REAL), absorb)
-    k = q > .002*q.sum(); q, _ = nnls(B[:, k], p); ok = q > 1e-3
+    k = (q > .002*q.sum()) & (c < h[-1]+2*WIDTH); q, _ = nnls(B[:, k], p); ok = q > 1e-3      # crystals so slow that the curve shows under 2 % of them are not measured: their amount would be made up
     return np.clip(d[k][ok], *REAL), q[ok], c[k][ok], float(np.sqrt(np.mean((B[:, k]@q-p)**2)))
 
 # ---- a whole film. Dye per crystal = exp(-a) size^b, so count = dye exp(a) / size^b. Unknowns per layer: a, b, fog, c.

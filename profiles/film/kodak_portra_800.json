@@ -677,13 +677,6 @@
        "width": 0.3136,
        "grains_per_um2": 0.1193,
        "diameter_um": 0.2
-      },
-      {
-       "amount": 1.2773,
-       "center": 3.3859,
-       "width": 0.3136,
-       "grains_per_um2": 1.1586,
-       "diameter_um": 0.2
       }
      ],
      "fog": 0.0164,
@@ -843,13 +836,6 @@
        "width": 0.3136,
        "grains_per_um2": 1.3191,
        "diameter_um": 0.227
-      },
-      {
-       "amount": 1.6085,
-       "center": 3.3466,
-       "width": 0.3136,
-       "grains_per_um2": 10.8698,
-       "diameter_um": 0.2
       }
      ],
      "fog": 0.0074,
