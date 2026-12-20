@@ -24,7 +24,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile
-        run: cargo build --release --workspace --keep-going --message-format short
+        run: cargo build --locked --release --workspace --keep-going --message-format short
       # Keep both programs executable when GitHub zips the artifact.
       - name: Pack the app and command-line program
         run: |
@@ -49,4 +49,7 @@ jobs:
         run: |
           XDG_RUNTIME_DIR=$(mktemp -d)
           export XDG_RUNTIME_DIR
-          cargo test --release --workspace --no-fail-fast -- --nocapture
+          export WGPU_BACKEND=vulkan
+          set -o pipefail
+          cargo test --locked --release --workspace --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/silverfox-tests.log"
+          grep -E '^Comparing on .* \(Vulkan\)$' "$RUNNER_TEMP/silverfox-tests.log"
