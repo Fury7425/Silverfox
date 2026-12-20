@@ -11,7 +11,7 @@ mod skin;
 mod words;
 mod work;
 
-use eframe::egui::{Context, FontDefinitions, FontFamily, ViewportBuilder};
+use eframe::egui::{Context, FontDefinitions, FontFamily, IconData, ViewportBuilder};
 use silverfox_core::Library;
 use std::{env, path::{Path, PathBuf}, sync::Arc};
 #[cfg(windows)]
@@ -86,9 +86,19 @@ fn note_errors() {
     }));
 }
 
+/// The emulsion plates, on a light tile, or on a dark one while the app is dark.
+pub fn icon(dark: bool) -> Option<Arc<IconData>> {
+    let png: &[u8] = if dark { include_bytes!("../assets/silverfox-dark.png") } else { include_bytes!("../assets/silverfox.png") };
+    eframe::icon_data::from_png_bytes(png).ok().map(Arc::new)
+}
+
 fn native_options() -> eframe::NativeOptions {
+    let mut viewport = ViewportBuilder::default().with_title("Silverfox").with_app_id("silverfox").with_inner_size([1440.0, 900.0]).with_min_inner_size([1180.0, 720.0]).with_drag_and_drop(true);
+    if let Some(icon) = icon(false) {
+        viewport = viewport.with_icon(icon);
+    }
     let mut options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default().with_title("Silverfox").with_app_id("silverfox").with_inner_size([1440.0, 900.0]).with_min_inner_size([1180.0, 720.0]).with_drag_and_drop(true),
+        viewport,
         centered: true,
         ..Default::default()
     };
@@ -141,4 +151,15 @@ fn portable_profiles_take_priority_over_shared_data() {
     assert_eq!(installed_profiles(&exe), Some(shared));
     std::fs::create_dir_all(&beside).unwrap();
     assert_eq!(installed_profiles(&exe), Some(beside));
+}
+
+#[cfg(test)]
+mod icon_tests {
+    #[test]
+    fn both_window_icons_load() {
+        for dark in [false, true] {
+            let icon = super::icon(dark).expect("the icon in app/assets is a PNG");
+            assert_eq!((icon.width, icon.height), (256, 256));
+        }
+    }
 }

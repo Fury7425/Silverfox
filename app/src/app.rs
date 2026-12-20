@@ -1209,7 +1209,10 @@ impl App {
                                 ctx.send_viewport_cmd(ViewportCommand::Title("Silverfox".into()));
                             }
                             n if n == w.other_lang => self.ko = !self.ko,
-                            _ => self.dark = !self.dark,
+                            _ => {
+                                self.dark = !self.dark;
+                                ctx.send_viewport_cmd(ViewportCommand::Icon(crate::icon(self.dark)));
+                            }
                         }
                     }
                 }
