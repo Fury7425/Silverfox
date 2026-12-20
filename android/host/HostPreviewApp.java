@@ -90,6 +90,7 @@ public final class HostPreviewApp extends JFrame {
     private String sourceDisplayName;
     private File lastOutputFile;
     private WireModels.RenderResult lastResult;
+    private long lastOutputGeneration;
 
     private String mode = WireModels.MODE_STATISTICAL;
     private String filmId = WireModels.DEFAULT_FILM_ID;
@@ -714,6 +715,8 @@ public final class HostPreviewApp extends JFrame {
         if (chosen == null) {
             return;
         }
+        activeGeneration.incrementAndGet();
+        saveBtn.setEnabled(false);
         statusLabel.setText(str().loadingPhoto);
         retryBtn.setVisible(false);
         executor.submit(new Runnable() {
@@ -773,6 +776,7 @@ public final class HostPreviewApp extends JFrame {
             return;
         }
         long gen = activeGeneration.incrementAndGet();
+        saveBtn.setEnabled(false);
         WireModels.RenderRequest req = new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed);
         pendingJob.set(new RenderJob(gen, stagedInputFile, req));
         statusLabel.setText(WireModels.MODE_CRYSTAL.equals(mode) ? str().developingCrystals : str().developingStatistical);
@@ -818,6 +822,7 @@ public final class HostPreviewApp extends JFrame {
                             }
                             lastOutputFile = outFile;
                             lastResult = result;
+                            lastOutputGeneration = job.generation;
                             saveBtn.setEnabled(true);
                             cancelBtn.setVisible(false);
                             retryBtn.setVisible(false);
@@ -854,14 +859,18 @@ public final class HostPreviewApp extends JFrame {
     private void cancelRender() {
         activeGeneration.incrementAndGet();
         pendingJob.set(null);
+        saveBtn.setEnabled(false);
         cancelBtn.setVisible(false);
         statusLabel.setText(str().renderCancelled);
     }
 
     private void savePhoto() {
-        if (lastOutputFile == null || !lastOutputFile.isFile() || lastResult == null) {
+        if (lastOutputFile == null || !lastOutputFile.isFile() || lastResult == null
+                || lastOutputGeneration != activeGeneration.get()) {
             return;
         }
+        final long exportGeneration = lastOutputGeneration;
+        final File src = lastOutputFile;
         JFileChooser fc = new JFileChooser();
         fc.setSelectedFile(new File(InputMedia.suggestedExportFilename(
                 sourceDisplayName, lastResult.film, WireModels.MODE_CRYSTAL.equals(lastResult.mode))));
@@ -869,7 +878,9 @@ public final class HostPreviewApp extends JFrame {
             return;
         }
         final File dst = fc.getSelectedFile();
-        final File src = lastOutputFile;
+        if (dst == null || exportGeneration != activeGeneration.get() || !src.isFile()) {
+            return;
+        }
         statusLabel.setText(str().savingPhoto);
         executor.submit(new Runnable() {
             @Override

@@ -406,8 +406,7 @@ public final class RenderController {
 
     public ExportTarget beginSavePicker() {
         synchronized (stateLock) {
-            if (!isRenderedExportableLocked(NO_GENERATION)) {
-                pendingSaveGeneration = NO_GENERATION;
+            if (pendingSaveGeneration != NO_GENERATION || !isRenderedExportableLocked(NO_GENERATION)) {
                 return null;
             }
             pendingSaveGeneration = rendered.generation;
@@ -578,7 +577,7 @@ public final class RenderController {
         }
         final long importGen;
         synchronized (stateLock) {
-            if (shutDown) {
+            if (shutDown || busy == BusyState.SAVING || busy == BusyState.LOADING_PROFILES) {
                 return;
             }
             // Invalidate any prior rendered output eligibility immediately even if old preview remains visible.
@@ -640,15 +639,14 @@ public final class RenderController {
                         } catch (IOException ignored) {
                         }
                     }
-                    if (importGen != activeGeneration.get()) {
-                        // Stale import superseded by a newer user action
-                        //noinspection ResultOfMethodCallIgnored
-                        staged.file.delete();
-                        return;
-                    }
                     File oldInput;
                     boolean canRender;
                     synchronized (stateLock) {
+                        if (shutDown || importGen != activeGeneration.get()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            staged.file.delete();
+                            return;
+                        }
                         oldInput = inputFile;
                         inputFile = staged.file;
                         sourceDisplayName = staged.displayName;
@@ -722,6 +720,10 @@ public final class RenderController {
             if (shutDown) {
                 return;
             }
+            if (busy == BusyState.IMPORTING_PHOTO || busy == BusyState.SAVING) {
+                publishLocked();
+                return;
+            }
             RenderSettings normalized = newSettings.normalizeForCatalog(catalog);
             boolean changed = !normalized.equals(settings);
             settings = normalized;
@@ -769,7 +771,8 @@ public final class RenderController {
     public void enqueueRender() {
         final RenderJob job;
         synchronized (stateLock) {
-            if (shutDown || assets == null || catalog == null || inputFile == null || !inputFile.isFile()) {
+            if (shutDown || busy == BusyState.IMPORTING_PHOTO || busy == BusyState.SAVING
+                    || assets == null || catalog == null || inputFile == null || !inputFile.isFile()) {
                 return;
             }
             long gen = activeGeneration.incrementAndGet();
@@ -906,16 +909,6 @@ public final class RenderController {
             noticeId = noticeSeq.incrementAndGet();
             publishLocked();
         }
-    }
-
-    public boolean saveRenderedToUri(final Uri destinationUri) {
-        final long expectedGen;
-        synchronized (stateLock) {
-            long pending = pendingSaveGeneration;
-            pendingSaveGeneration = NO_GENERATION;
-            expectedGen = pending > NO_GENERATION ? pending : activeGeneration.get();
-        }
-        return saveRenderedToUri(destinationUri, expectedGen);
     }
 
     public boolean saveRenderedToUri(final Uri destinationUri, final long expectedGeneration) {
