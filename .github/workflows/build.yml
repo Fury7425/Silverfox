@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   engine:
+    name: Engine (all platforms)
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -31,14 +32,15 @@ jobs:
           Copy-Item profiles dist -Recurse
       - uses: actions/upload-artifact@v4
         with:
-          name: silverfox-cli
+          name: silverfox-cli-windows
           path: dist
       # After packing, so a failing check still leaves a program to look at.
       - name: Test
         run: cargo test --release -p silverfox-core --no-fail-fast -- --nocapture
 
-  # The window. On its own, so that a fault here never hides the engine's results.
-  app:
+  # Windows: the app and the command-line program. On its own, so that a fault here never hides the engine's results.
+  windows:
+    name: Windows
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -57,14 +59,15 @@ jobs:
           Copy-Item profiles dist -Recurse
       - uses: actions/upload-artifact@v4
         with:
-          name: silverfox
+          name: silverfox-windows
           path: dist
       # Draws with Windows' simulated graphics card and compares with the engine's own pictures.
       - name: Test
         run: cargo test --release -p silverfox --no-fail-fast -- --nocapture
 
-  # Linux x86_64: the app and the command-line program in one tar file, so both stay executable.
-  linux-x86_64:
+  # Linux (x86_64): the app and the command-line program in one tar file, so both stay executable.
+  linux:
+    name: Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
