@@ -161,7 +161,7 @@ The command-line program runs without a display or graphics driver. The desktop 
 
 ### From GitHub Actions
 
-Download the `silverfox-linux-x86_64` artifact from a Linux workflow run. Unzip it, then run these commands in the folder containing the tar file.
+Download the `silverfox-linux-x86_64` artifact from a run of the `build` workflow. Unzip it, then run these commands in the folder containing the tar file.
 
 ```sh
 tar -xf silverfox-linux-x86_64.tar
@@ -191,7 +191,7 @@ cargo build --release --workspace
 
 To open a photo directly, run `./target/release/silverfox /path/to/photo.nef`. For just the command-line program, build with `cargo build --release -p silverfox-core --bin silverfox-cli`.
 
-The Linux workflow runs `cargo test --locked --release --workspace` on Mesa's software Vulkan driver and checks that the shader comparison actually ran. These headless checks do not exercise the desktop window, file dialogs or your GPU driver.
+The Linux job of the `build` workflow runs `cargo test --locked --release --workspace` on Mesa's software Vulkan driver and checks that the shader comparison actually ran. These headless checks do not exercise the desktop window, file dialogs or your GPU driver.
 
 ## Develop
 
