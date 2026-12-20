@@ -6,85 +6,102 @@ on:
 permissions:
   contents: read
 
+# The same commands on both systems; Git Bash runs them on Windows.
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: never
+
 jobs:
-  engine:
-    name: Engine (all platforms)
+  # The engine on its own: no window, no graphics card. Each system's programs are built only once its engine passes.
+  engine-windows:
+    name: Engine (Windows)
     runs-on: windows-latest
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile
-        run: cargo build --release -p silverfox-core --all-targets --keep-going --message-format short
-      - name: Keep Cargo.lock
-        uses: actions/upload-artifact@v4
-        with:
-          name: Cargo.lock
-          path: Cargo.lock
-      - name: Pack the program
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/silverfox-cli.exe, README.md, LICENSES.md dist
-          Copy-Item profiles dist -Recurse
-      - uses: actions/upload-artifact@v4
-        with:
-          name: silverfox-cli-windows
-          path: dist
-      # After packing, so a failing check still leaves a program to look at.
+        run: cargo build --locked --release -p silverfox-core --all-targets --keep-going --message-format short
       - name: Test
-        run: cargo test --release -p silverfox-core --no-fail-fast -- --nocapture
+        run: cargo test --locked --release -p silverfox-core --no-fail-fast -- --nocapture
 
-  # Windows: the app and the command-line program. On its own, so that a fault here never hides the engine's results.
+  engine-linux:
+    name: Engine (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile
+        run: cargo build --locked --release -p silverfox-core --all-targets --keep-going --message-format short
+      - name: Test
+        run: cargo test --locked --release -p silverfox-core --no-fail-fast -- --nocapture
+
+  # The programs for Windows: the app and the command-line program, in a folder with the profiles.
   windows:
     name: Windows
+    needs: engine-windows
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable
+      # Nothing to install: Windows has its window system and a simulated graphics card (Direct3D 12).
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile
-        run: cargo build --release -p silverfox -p silverfox-core --keep-going --message-format short
-      - name: Pack the app
-        shell: pwsh
+        run: cargo build --locked --release -p silverfox -p silverfox-core --keep-going --message-format short
+      - name: Pack the app and command-line program
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/silverfox.exe, target/release/silverfox-cli.exe, README.md, LICENSES.md dist
-          Copy-Item profiles dist -Recurse
+          mkdir silverfox-windows
+          cp target/release/silverfox.exe target/release/silverfox-cli.exe README.md LICENSES.md silverfox-windows/
+          cp -R profiles silverfox-windows/
       - uses: actions/upload-artifact@v4
         with:
           name: silverfox-windows
-          path: dist
-      # Draws with Windows' simulated graphics card and compares with the engine's own pictures.
-      - name: Test
-        run: cargo test --release -p silverfox --no-fail-fast -- --nocapture
+          path: silverfox-windows
+          if-no-files-found: error
+      - name: Check the packed film and print profiles
+        run: |
+          cd silverfox-windows
+          test -f ./silverfox.exe
+          ./silverfox-cli.exe list > "$RUNNER_TEMP/list.txt"
+          grep -w kodak_portra_400 "$RUNNER_TEMP/list.txt"
+          grep -w generic_lab_scan "$RUNNER_TEMP/list.txt"
+      # After packing, so a failing check still leaves a program to look at.
+      # Draws with the simulated graphics card and compares with the engine's own pictures; fails if nothing was compared.
+      - name: Test the app
+        run: |
+          export WGPU_BACKEND=dx12
+          cargo test --locked --release -p silverfox --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/silverfox-tests.log"
+          grep -E '^Comparing on .* \(Dx12\)\s*$' "$RUNNER_TEMP/silverfox-tests.log"
 
-  # Linux (x86_64): the app and the command-line program in one tar file, so both stay executable.
+  # The programs for Linux (x86_64): in one tar file, so both stay executable when GitHub zips the download.
   linux:
     name: Linux
+    needs: engine-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@v4
-      - name: Install build dependencies and Mesa's software Vulkan driver
+      - name: Install the window libraries and a simulated graphics card (Mesa Vulkan)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libfontconfig-dev libwayland-dev libx11-dev libxkbcommon-dev \
             libvulkan1 mesa-vulkan-drivers
-      - run: rustup update stable && rustup default stable
+      - name: Install Rust
+        run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - name: Compile
-        run: cargo build --locked --release --workspace --keep-going --message-format short
-      # Keep both programs executable when GitHub zips the artifact.
+        run: cargo build --locked --release -p silverfox -p silverfox-core --keep-going --message-format short
       - name: Pack the app and command-line program
         run: |
           mkdir silverfox-linux-x86_64
@@ -101,14 +118,14 @@ jobs:
           tar -xf silverfox-linux-x86_64.tar -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/silverfox-linux-x86_64"
           test -x ./silverfox
-          ./silverfox-cli list > list.txt
-          grep -w kodak_portra_400 list.txt
-          grep -w generic_lab_scan list.txt
-      - name: Test
+          ./silverfox-cli list > "$RUNNER_TEMP/list.txt"
+          grep -w kodak_portra_400 "$RUNNER_TEMP/list.txt"
+          grep -w generic_lab_scan "$RUNNER_TEMP/list.txt"
+      # After packing, so a failing check still leaves a program to look at.
+      # Draws with the simulated graphics card and compares with the engine's own pictures; fails if nothing was compared.
+      - name: Test the app
         run: |
-          XDG_RUNTIME_DIR=$(mktemp -d)
-          export XDG_RUNTIME_DIR
+          export XDG_RUNTIME_DIR=$(mktemp -d)
           export WGPU_BACKEND=vulkan
-          set -o pipefail
-          cargo test --locked --release --workspace --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/silverfox-tests.log"
-          grep -E '^Comparing on .* \(Vulkan\)$' "$RUNNER_TEMP/silverfox-tests.log"
+          cargo test --locked --release -p silverfox --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/silverfox-tests.log"
+          grep -E '^Comparing on .* \(Vulkan\)\s*$' "$RUNNER_TEMP/silverfox-tests.log"

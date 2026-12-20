@@ -191,7 +191,7 @@ cargo build --release --workspace
 
 To open a photo directly, run `./target/release/silverfox /path/to/photo.nef`. For just the command-line program, build with `cargo build --release -p silverfox-core --bin silverfox-cli`.
 
-The Linux job of the `build` workflow runs `cargo test --locked --release --workspace` on Mesa's software Vulkan driver and checks that the shader comparison actually ran. These headless checks do not exercise the desktop window, file dialogs or your GPU driver.
+The `build` workflow checks the engine on Windows and Linux, then builds, packs and tests the app on each system. The app's shader comparison runs on a simulated graphics card (Mesa's software Vulkan on Linux, Direct3D 12 WARP on Windows), and the workflow fails if it did not run. These headless checks do not exercise the desktop window, file dialogs or your GPU driver.
 
 ## Develop
 
