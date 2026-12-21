@@ -17,8 +17,10 @@ final class PhotoRender {
             RenderSettings settings, PhotoPlan plan, boolean photo, int factor,
             Sampler sampler, Native.Progress progress) throws IOException, WireModels.WireException {
         boolean patch = WireModels.MODE_CRYSTAL.equals(settings.mode);
-        if ((photo && patch) || factor <= 0 || (!photo && factor != plan.previewSample()))
-            throw new IOException("Invalid render plan");
+        int expected = photo ? plan.exportSample(factor > 1) : plan.previewSample();
+        if ((photo && patch) || factor != expected) throw new IOException("Invalid render plan");
+        if (original.getCanonicalFile().equals(output.getCanonicalFile()))
+            throw new IOException("Output must differ from original");
         File source = original;
         try {
             if (factor > 1) source = sampler.reduce(original, plan, factor);
@@ -31,6 +33,7 @@ final class PhotoRender {
             WireModels.RenderResult result = WireModels.RenderResult.parseResponse(raw);
             if (!settings.mode.equals(result.mode) || !settings.filmId.equals(result.film)
                     || result.sourceWidth != actual.orientedWidth() || result.sourceHeight != actual.orientedHeight()
+                    || (!photo && !patch && Math.max(result.width, result.height) > 1024)
                     || (photo && (result.width != result.sourceWidth || result.height != result.sourceHeight
                         || result.workingWidth != result.width || result.workingHeight != result.height))
                     || (patch && (result.width != 250 || result.height != 250 || result.areaMm == null

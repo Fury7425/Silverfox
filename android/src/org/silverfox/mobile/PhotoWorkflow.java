@@ -15,7 +15,7 @@ import java.util.zip.ZipOutputStream;
 /** Serialized by RenderController. A tab selects the next action, never the meaning of existing bytes. */
 final class PhotoWorkflow {
     static final int MAX_SELECTION = 64;
-    enum Status { WAITING, WORKING, FAILED, SKIPPED, CANCELLED, PREVIEW, READY, REDUCED }
+    enum Status { WAITING, WORKING, FAILED, CANCELLED, PREVIEW, READY, REDUCED }
 
     // Picker and worker tokens must never alias across modes or selections.
     private static final AtomicLong IDS = new AtomicLong();
@@ -151,9 +151,9 @@ final class PhotoWorkflow {
     }
 
     boolean completePhoto(long id, Item photo) {
-        // An upgrade replaces the cached smaller file only once the full render succeeds.
-        boolean upgrade = cachedSmaller() && photo.status == Status.READY;
-        if (generation != id || (!previewReady() && !upgrade) || crystal() || photo.output == null
+        // Keep the last good JPEG until a different size finishes successfully.
+        boolean replacing = !batch() && exportable(id) && items.get(0).status != photo.status;
+        if (generation != id || (!previewReady() && !replacing) || crystal() || photo.output == null
                 || (photo.status != Status.READY && photo.status != Status.REDUCED)) return false;
         items.set(0, photo);
         return true;

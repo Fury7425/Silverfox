@@ -12,7 +12,7 @@ use silverfox_core::{
     bake::Space,
     export,
     profile::Polarity,
-    render::inspect_crystals,
+    render::{inspect_crystals, render_once},
 };
 use std::{
     fs::{self, OpenOptions},
@@ -159,11 +159,13 @@ pub fn render_impl(
 
             match req.mode {
                 RenderMode::Statistical => {
-                    let frame = Renderer::new()
-                        .render(&lib, view, &params, Space::Srgb)
-                        .map_err(|_| {
-                            EngineError::new(ErrorCode::Render, "statistical render failed")
-                        })?;
+                    let frame = if req.full_resolution {
+                        render_once(&lib, loaded.working, &params, Space::Srgb)
+                            .map_err(|detail| EngineError::new(ErrorCode::Render, detail))?
+                    } else {
+                        Renderer::new().render(&lib, view, &params, Space::Srgb)
+                            .map_err(|_| EngineError::new(ErrorCode::Render, "statistical render failed"))?
+                    };
                     Ok((
                         frame,
                         loaded.source_width,

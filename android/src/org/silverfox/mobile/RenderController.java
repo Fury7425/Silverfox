@@ -83,7 +83,7 @@ public final class RenderController {
         final RenderedOutput rendered;
         final long currentGeneration, remainingSeconds;
         final double fraction;
-        final boolean canChoose, canSave, needsApply, batch, locked, complete, reduced, chooseSize;
+        final boolean canChoose, canSave, needsApply, batch, locked, complete, chooseSize;
         final int successes;
         final List<Item> items;
         final BusyState busy;
@@ -91,7 +91,7 @@ public final class RenderController {
         final NoticeKind noticeKind;
         final String savedName;
         final PhotoPlan plan;
-        final int workingIndex;
+        final int workingIndex, exportFactor;
         final RenderSettings request;
 
         UiSnapshot(RenderController c) {
@@ -113,14 +113,14 @@ public final class RenderController {
             locked = c.session.locked();
             complete = c.run.complete();
             workingIndex = c.workingIndex;
+            exportFactor = c.exportFactor;
             busy = c.busy;
             error = c.currentError();
             noticeKind = c.notice;
             savedName = c.savedName;
             plan = c.plan;
-            reduced = !batch && (successes > 0 ? items.get(0).status == Status.REDUCED
-                    : c.run.previewReady() && (c.plan.oversized || c.minimumSample > 1));
-            chooseSize = c.run.cachedSmaller() && !plan.oversized;
+            chooseSize = !batch && plan != null && plan.exportSample(true) > 1
+                    && WireModels.MODE_STATISTICAL.equals(settings.mode);
             fraction = c.progress.fraction;
             remainingSeconds = c.progress.seconds;
         }
@@ -140,8 +140,7 @@ public final class RenderController {
     private PhotoWorkflow run = session.selected;
     private final Map<PhotoWorkflow, RenderedOutput> displays = new HashMap<>();
     private final Map<PhotoWorkflow, ErrorState> failures = new HashMap<>();
-    private int workingIndex;
-    private int minimumSample = 1;
+    private int workingIndex, exportFactor;
     private List<Uri> sources = Collections.emptyList();
     private List<Uri> pendingSelection;
     private ProfileAssets.AssetBundle assets;
@@ -285,7 +284,6 @@ public final class RenderController {
         failures.clear();
         before = null;
         plan = null;
-        minimumSample = 1;
         sources = new ArrayList<>(uris);
         session.reset(uris.size());
         begin(BusyState.IDLE);
@@ -309,7 +307,6 @@ public final class RenderController {
                     name = staged.displayName;
                 }
                 PhotoPlan header = PhotoFiles.inspect(file);
-                if (!header.canSample(PhotoFiles.budget(context))) throw lowMemory();
                 Bitmap preview = PhotoFiles.decode(file, header, header.beforeSample());
                 synchronized (this) {
                     if (closed || id != session.photo.generation) return;
@@ -334,10 +331,6 @@ public final class RenderController {
                 if (file != null) file.delete();
             }
         });
-    }
-
-    private static IOException lowMemory() {
-        return new IOException("Insufficient memory. Close other apps or choose a smaller photo.");
     }
 
     private static ErrorCategory inputCategory(Throwable e) {
@@ -404,7 +397,7 @@ public final class RenderController {
         begin(BusyState.IDLE);
     }
 
-    synchronized void process(long expected, boolean sample, boolean retry) {
+    synchronized void process(long expected, boolean smaller, boolean retry) {
         // Bind this job to its slot even if the user switches tabs mid-render.
         PhotoWorkflow run = this.run;
         if (closed || expected != run.generation || catalog == null || busy != BusyState.IDLE
@@ -429,7 +422,7 @@ public final class RenderController {
                         run.record(id, i, new Item(items.get(i).name, Status.WORKING, null, ""));
                         publish();
                     }
-                    renderOne(run, id, i, request, input, name, input == null ? selection.get(i) : null, sample);
+                    renderOne(run, id, i, request, input, name, input == null ? selection.get(i) : null, smaller);
                 }
             } finally {
                 synchronized (this) {
@@ -444,7 +437,7 @@ public final class RenderController {
     }
 
     private void renderOne(PhotoWorkflow run, long id, int index, RenderSettings request,
-                           File single, String name, Uri uri, boolean allowSmaller) {
+                           File single, String name, Uri uri, boolean smaller) {
         File input = single, output = null, cachedBefore = null;
         try {
             if (uri != null) {
@@ -454,56 +447,51 @@ public final class RenderController {
             }
             PhotoPlan header = PhotoFiles.inspect(input);
             boolean photo = uri != null && !WireModels.MODE_CRYSTAL.equals(request.mode);
-            long budget = PhotoFiles.budget(context);
-            int factor = photo ? header.batchSample(budget, allowSmaller) : header.previewSample();
+            int factor = photo ? header.exportSample(smaller) : header.previewSample();
             synchronized (this) {
                 if (!run.active(id)) return;
-                if (factor == PhotoPlan.SKIP) {
-                    run.record(id, index, new Item(name, Status.SKIPPED, null, ""));
-                    publish();
-                    return;
-                }
-                run.record(id, index, new Item(name, Status.WORKING, null, ""));
+                run.record(id, index, new Item(name, Status.WORKING, null, photo ? header.dimensions(factor) : ""));
                 publish();
             }
-            if (factor == 0 || !header.canSample(budget)) throw lowMemory();
             output = File.createTempFile("render-", ".jpg", dir);
-            WireModels.RenderResult result;
-            while (true) {
-                try {
-                    result = PhotoRender.render(assets.profilesDir.getPath(), input,
-                            output, request, header, photo, factor, PhotoFiles::reduce,
-                            done -> reportProgress(run, id, done));
-                    break;
-                } catch (WireModels.WireException e) {
-                    if (!photo || !"LIMIT".equals(e.code)) throw e;
-                    synchronized (this) {
-                        if (!run.active(id)) return;
-                        if (!allowSmaller) {
-                            run.record(id, index, new Item(name, Status.SKIPPED, null, ""));
-                            publish();
-                            return;
-                        }
-                    }
-                    factor = header.smallerAfterLimit(factor);
-                    if (factor == 0) throw e;
-                }
-            }
+            WireModels.RenderResult result = PhotoRender.render(assets.profilesDir.getPath(), input,
+                    output, request, header, photo, factor, PhotoFiles::reduce,
+                    done -> reportProgress(run, id, done));
             synchronized (this) {
                 if (!run.active(id)) return;
             }
-            Bitmap after = PhotoFiles.display(output, result);
-            Bitmap original = uri == null ? before : PhotoFiles.decode(input, header, header.beforeSample());
-            if (uri != null) cachedBefore = PhotoFiles.cachePreview(dir, original);
+            Bitmap after = null;
+            if (photo) {
+                PhotoFiles.verifyOutput(output, result);
+                try {
+                    after = PhotoFiles.displayVerified(output, result);
+                } catch (IOException | RuntimeException | OutOfMemoryError unavailable) {
+                    // A verified export can still be saved without a display bitmap.
+                }
+            } else {
+                after = PhotoFiles.display(output, result);
+            }
+            Bitmap original = uri == null ? before : null;
+            if (uri != null && after != null) {
+                try {
+                    original = PhotoFiles.decode(input, header, header.beforeSample());
+                    cachedBefore = PhotoFiles.cachePreview(dir, original);
+                } catch (IOException | RuntimeException | OutOfMemoryError unavailable) {
+                    original = null; // Optional comparison must not discard a completed JPEG.
+                }
+            }
             boolean preview = uri == null && !WireModels.MODE_CRYSTAL.equals(request.mode);
             Status status = preview ? Status.PREVIEW : photo && factor > 1 ? Status.REDUCED : Status.READY;
             Item ready = new Item(name, status, preview ? null : output, "", cachedBefore, result);
+            if (!preview && ready.checksum < 0) throw new IOException("Cannot verify the prepared JPEG");
             synchronized (this) {
                 if (!run.record(id, index, ready)) return;
                 if (!preview) output = null;
                 cachedBefore = null;
-                displays.put(run, new RenderedOutput(after, original, result,
-                        uri == null ? name : (index + 1) + ". " + name));
+                if (after != null) {
+                    displays.put(run, new RenderedOutput(after, original, result,
+                            uri == null ? name : (index + 1) + ". " + name));
+                }
                 publish();
             }
         } catch (Throwable e) {
@@ -530,7 +518,17 @@ public final class RenderController {
             boolean damaged = false;
             try {
                 if (!item.available()) throw new IOException("Cached result missing or damaged");
-                Bitmap after = PhotoFiles.display(item.output, item.result);
+                Bitmap after;
+                if (WireModels.MODE_STATISTICAL.equals(item.result.mode)) {
+                    PhotoFiles.verifyOutput(item.output, item.result);
+                    try {
+                        after = PhotoFiles.displayVerified(item.output, item.result);
+                    } catch (IOException unavailable) {
+                        throw new IllegalStateException("Cannot display the verified JPEG", unavailable);
+                    }
+                } else {
+                    after = PhotoFiles.display(item.output, item.result);
+                }
                 Bitmap original = item.beforeFile == null ? null : BitmapFactory.decodeFile(item.beforeFile.getPath());
                 display = new RenderedOutput(after, original, item.result, (index + 1) + ". " + item.name);
             } catch (Throwable e) {
@@ -598,42 +596,19 @@ public final class RenderController {
                 && (run.exportable(id) || (run.previewReady() && inputFile != null));
     }
 
-    synchronized boolean offerFull() {
-        return run.cachedSmaller() && plan.canRenderFull(PhotoFiles.budget(context));
-    }
-
-    synchronized boolean upgradeAndSave(long expected) {
-        if (expected != run.generation || !canSave(expected) || !run.cachedSmaller()) return false;
-        if (!offerFull()) {
-            notice = NoticeKind.NONE;
-            error = new ErrorState(ErrorCategory.SAVE_FAILED, lowMemory(), true);
-            publish();
-            return false;
-        }
-        preparePhoto(expected, 1);
-        return true;
-    }
-
-    synchronized int saveFactor() {
-        if (!run.previewReady()) return 1;
-        long budget = PhotoFiles.budget(context);
-        return plan.canSample(budget) ? plan.exportSample(budget, minimumSample) : 0;
-    }
-
-    synchronized boolean beginSavePicker(long expected, int approvedFactor) {
+    synchronized boolean beginSavePicker(long expected, boolean smaller) {
         if (expected != run.generation || !canSave(expected)) return false;
-        if (run.exportable(expected)) {
+        if (run.batch() || run.crystal()) {
+            if (smaller) return false;
             checkAndSave(null);
-            return true;
+        } else {
+            int factor = plan.exportSample(smaller);
+            if (run.exportable(expected) && run.cachedSmaller() == (factor > 1)) {
+                checkAndSave(null);
+            } else {
+                preparePhoto(expected, factor);
+            }
         }
-        int factor = saveFactor();
-        if (factor == 0 || approvedFactor < factor || approvedFactor <= 0) {
-            error = new ErrorState(ErrorCategory.SAVE_FAILED, factor == 0 ? lowMemory() :
-                    new IOException("Available memory changed. Choose Save again to review the new size."), false);
-            publish();
-            return true;
-        }
-        preparePhoto(expected, approvedFactor);
         return true;
     }
 
@@ -644,6 +619,7 @@ public final class RenderController {
         RenderSettings request = run.request;
         PhotoWorkflow photo = session.photo;
         File previous = photo.snapshot().get(0).output;
+        exportFactor = factor;
         begin(BusyState.PREPARING_PHOTO);
         task = worker.submit(() -> {
             File output = null;
@@ -651,6 +627,7 @@ public final class RenderController {
                 output = File.createTempFile("render-", ".jpg", dir);
                 WireModels.RenderResult result = PhotoRender.render(assets.profilesDir.getPath(),
                         source, output, request, header, true, factor, PhotoFiles::reduce, null);
+                PhotoFiles.verifyOutput(output, result);
                 Item item = new Item(name, factor > 1 ? Status.REDUCED : Status.READY, output, "", null, result);
                 if (item.checksum < 0) throw new IOException("Cannot verify the prepared photo");
                 synchronized (this) {
@@ -663,14 +640,7 @@ public final class RenderController {
                 synchronized (this) {
                     if (closed || id != photo.generation) return;
                     busy = BusyState.IDLE;
-                    if (e instanceof WireModels.WireException && "LIMIT".equals(((WireModels.WireException) e).code)
-                            && header.smallerAfterLimit(factor) > 0) {
-                        minimumSample = header.smallerAfterLimit(factor);
-                        error = new ErrorState(ErrorCategory.SAVE_FAILED,
-                                new IOException("Choose Save Smaller Photo to review a safe size."), false);
-                    } else {
-                        error = new ErrorState(ErrorCategory.SAVE_FAILED, e, false);
-                    }
+                    error = new ErrorState(ErrorCategory.SAVE_FAILED, e, true);
                     publish();
                 }
             } finally {

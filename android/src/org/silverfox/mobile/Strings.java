@@ -249,7 +249,7 @@ public final class Strings {
             "Retry",
             "Close",
             "Your photo, on film",
-            "Choose one or more JPEG or PNG photos (up to 20 MiB each), then set the film.",
+            "Choose one or more JPEG or PNG photos (up to 64 MiB each), then set the film.",
             "No photo",
             "Verifying film data…",
             "Reading photo…",
@@ -291,7 +291,7 @@ public final class Strings {
             "estimated",
             "RAW and DNG files are not supported on mobile. Please choose a JPEG or PNG photo.",
             "Only JPEG and PNG photos are supported.",
-            "This photo exceeds the 20 MiB limit.",
+            "This photo exceeds the 64 MiB limit.",
             "This file could not be opened.",
             "No system file picker is available on this device.",
             "Film profiles could not be verified or loaded.",
@@ -321,7 +321,7 @@ public final class Strings {
             "다시 시도",
             "닫기",
             "내 사진을 필름으로",
-            "JPEG 또는 PNG 사진을 한 장 이상 선택한 뒤(각 20 MiB 이하) 필름을 설정하세요.",
+            "JPEG 또는 PNG 사진을 한 장 이상 선택한 뒤(각 64 MiB 이하) 필름을 설정하세요.",
             "사진 없음",
             "필름 데이터 확인 중…",
             "사진 읽는 중…",
@@ -363,7 +363,7 @@ public final class Strings {
             "추정",
             "모바일에서는 RAW 및 DNG 파일을 지원하지 않습니다. JPEG 또는 PNG 사진을 선택하세요.",
             "JPEG 및 PNG 사진만 지원합니다.",
-            "이 사진은 20 MiB 제한을 초과합니다.",
+            "이 사진은 64 MiB 제한을 초과합니다.",
             "이 파일을 열 수 없습니다.",
             "이 기기에서 시스템 파일 선택기를 열 수 없습니다.",
             "필름 프로필을 검증하거나 불러올 수 없습니다.",
@@ -446,6 +446,10 @@ public final class Strings {
     }
 
     public String formatRenderSummary(WireModels.RenderResult r, WireModels.Catalog catalog) {
+        return formatRenderSummary(r, catalog, true);
+    }
+
+    String formatRenderSummary(WireModels.RenderResult r, WireModels.Catalog catalog, boolean showSource) {
         StringBuilder sb = new StringBuilder();
         if (WireModels.MODE_CRYSTAL.equals(r.mode)) {
             if (r.areaMm != null && r.areaMm.length == 4) {
@@ -459,9 +463,9 @@ public final class Strings {
             }
         } else {
             sb.append(r.width).append("×").append(r.height).append(" px");
-            if (r.sourceWidth > 0 && r.sourceHeight > 0
+            if (showSource && r.sourceWidth > 0 && r.sourceHeight > 0
                     && (r.sourceWidth != r.width || r.sourceHeight != r.height)) {
-                sb.append(ko ? " (원본 " : " (from ")
+                sb.append(ko ? " (입력 " : " (from ")
                         .append(r.sourceWidth).append("×").append(r.sourceHeight).append(")");
             }
         }
@@ -499,11 +503,9 @@ public final class Strings {
                 : "\nDevelop shows a preview. It doesn’t save a file. Crystal patches are optional.");
     }
     String sizeChoice() { return ko ? "저장할 크기 선택" : "Choose export size"; }
-    String smallOnly(int width, int height) {
-        String size = width + " × " + height;
-        return ko ? "지금은 원본 해상도로 현상할 메모리가 부족합니다. 준비된 " + size + " 사진을 저장할까요?"
-                : "There isn’t enough memory for full resolution right now. Save the cached " + size + " photo?";
-    }
+    String maximum() { return ko ? "최대 크기 (원본)" : "Maximum (original)"; }
+    String smallerBatch() { return ko ? "축소본 (½ 이하, 최대 4096 px)"
+            : "Smaller copies (≤ ½, up to 4096 px)"; }
     String cacheLost() {
         return ko ? "캐시된 결과가 없거나 손상되었습니다. 나머지 재시도를 눌러 다시 만드세요."
                 : "A cached result is missing or damaged. Tap Retry remaining to render it again.";
@@ -518,9 +520,12 @@ public final class Strings {
         if (patch) return ko ? "패치 저장" : "Save Patch";
         return reduced ? smallerPhoto() : ko ? "원본 해상도로 저장" : "Save Full Resolution";
     }
-    String previewSize(int w, int h, WireModels.RenderResult export) {
-        String size = (ko ? "원본 " : "Original ") + w + "×" + h;
-        if (export != null) size += (ko ? " · 저장 " : " · Export ") + export.width + "×" + export.height;
+    String exportSize(String dimensions) {
+        return (ko ? "최대 저장 크기 " : "Maximum export ") + dimensions + " px";
+    }
+    String previewSize(String dimensions, WireModels.RenderResult export) {
+        String size = exportSize(dimensions);
+        if (export != null) size += (ko ? " · 준비됨 " : " · Prepared ") + export.width + "×" + export.height;
         return size + (ko ? " · 미리보기 " : " · Preview ");
     }
     String original() { return ko ? "원본 미리보기" : "Original preview"; }
@@ -543,22 +548,9 @@ public final class Strings {
         return ko ? "캐시된 사진과 패치 결과를 모두 삭제할까요? 보관하려면 사진 ZIP과 패치 ZIP을 각각 먼저 저장하세요. 각 ZIP에는 처리에 성공한 JPEG만 포함됩니다. 원본과 이미 저장한 파일은 유지됩니다."
                 : "Discard both cached sets of photos and patches? Save the photo ZIP and patch ZIP separately first. Each includes only successful JPEGs. Originals and saved files stay unchanged.";
     }
-    String reduce() { return ko ? "축소본 사용" : "Use smaller copies"; }
-    String skipLarge() { return ko ? "큰 사진 건너뛰기" : "Skip large photos"; }
     String selection(int count) { return ko ? count + "장 선택됨" : count + " photos selected"; }
     String selectionLimit() {
         return ko ? "한 번에 최대 64장까지 선택하세요." : "Select up to 64 photos at a time.";
-    }
-    String sampleOffer(int w, int h, int factor) {
-        String size = ((w + factor - 1) / factor) + " × " + ((h + factor - 1) / factor);
-        return w + " × " + h + (ko ? " 전체 해상도는 이 기기에서 안전하지 않습니다. 원본에서 최대 "
-                + size + " 크기로 사진 전체를 현상할까요?"
-                : " is too large to render safely right now. Develop the whole photo from the original at up to "
-                + size + " px instead?");
-    }
-    String batchOffer() {
-        return ko ? "원본 해상도로 현상합니다. 안전 한도를 넘으면 원본에서 사진 전체를 축소해 저장할까요, 건너뛸까요? ZIP에는 성공한 사진만 포함됩니다."
-                : "Develop at full resolution. For photos beyond the safe limit, render smaller whole photos from the originals or skip them? The ZIP includes successful photos only.";
     }
     String crystalProgress(double fraction, long seconds) {
         if (fraction < 0) return developingCrystals;
@@ -575,9 +567,11 @@ public final class Strings {
             text.append('\n').append(i + 1).append(". ");
             if (item.name != null && !item.name.isEmpty()) text.append(item.name).append(" · ");
             switch (item.status) {
-                case WORKING: text.append(ko ? "처리 중" : "Processing…"); break;
+                case WORKING:
+                    text.append(ko ? "처리 중" : "Processing…");
+                    if (!item.detail.isEmpty()) text.append(" · ").append(item.detail);
+                    break;
                 case FAILED: text.append(ko ? "실패 · " : "Failed · ").append(item.detail); break;
-                case SKIPPED: text.append(ko ? "크기 초과로 건너뜀" : "Skipped · too large"); break;
                 case CANCELLED: text.append(ko ? "취소됨" : "Cancelled"); break;
                 case READY: text.append(ko ? "완료" : "Ready"); break;
                 case REDUCED: text.append(ko ? "축소 후 완료" : "Ready · reduced"); break;

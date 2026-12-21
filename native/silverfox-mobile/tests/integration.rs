@@ -745,21 +745,21 @@ fn bounded_input_rejects_transparency_animation_raw_limits_and_corrupt_files() {
     fs::write(&bad_jpg, [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xDE, 0xAD, 0xBE, 0xEF]).unwrap();
     assert_error_code(render(&real_profiles_dir(), &bad_jpg, &out, &req), "DECODE");
 
-    // Over 20 MiB encoded file fails with LIMIT.
+    // Over 64 MiB encoded file fails with LIMIT.
     let huge_path = tmp.path().join("huge.jpg");
     let huge_file = File::create(&huge_path).unwrap();
-    huge_file.set_len(20 * 1024 * 1024 + 1).unwrap();
+    huge_file.set_len(64 * 1024 * 1024 + 1).unwrap();
     drop(huge_file);
     assert_error_code(render(&real_profiles_dir(), &huge_path, &out, &req), "LIMIT");
 
-    // Preallocation > 8192 px dimension fails with LIMIT.
-    let wide_png = tmp.path().join("wide_8193.png");
-    fs::write(&wide_png, minimal_png_header(8193, 1, 2)).unwrap();
+    // Preallocation > 16384 px dimension fails with LIMIT.
+    let wide_png = tmp.path().join("wide_16385.png");
+    fs::write(&wide_png, minimal_png_header(16385, 1, 2)).unwrap();
     assert_error_code(render(&real_profiles_dir(), &wide_png, &out, &req), "LIMIT");
 
-    // Preallocation > 12.5 MP fails with LIMIT.
+    // Preallocation > 64 MP fails with LIMIT.
     let big_mp_png = tmp.path().join("over_limit.png");
-    fs::write(&big_mp_png, minimal_png_header(5000, 2501, 2)).unwrap();
+    fs::write(&big_mp_png, minimal_png_header(8000, 8001, 2)).unwrap();
     assert_error_code(render(&real_profiles_dir(), &big_mp_png, &out, &req), "LIMIT");
 }
 
@@ -1000,7 +1000,7 @@ fn full_resolution_parity_and_recovery_after_rejected_source() {
     let profiles = real_profiles_dir();
     let mut req = photo_request();
     req["fullResolution"] = json!(true);
-    for (w, h) in [(8193, 10), (5000, 2501), (16384, 16384)] {
+    for (w, h) in [(16385, 10), (8000, 8001), (16384, 16384)] {
         fs::write(&input, minimal_png_header(w, h, 2)).unwrap();
         assert_error_code(render(&profiles, &input, &output, &req.to_string()), "LIMIT");
         assert!(!output.exists());

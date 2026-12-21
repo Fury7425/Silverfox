@@ -238,6 +238,7 @@ done < <(find "$BUILD_DIR/classes" -type f -name '*.class' | LC_ALL=C sort)
 (( ${#CLASS_FILES[@]} > 0 )) || die "No compiled class files found."
 
 JAVA_HOME="$JDK17_HOME" "$D8" \
+    --thread-count 2 \
     --min-api "$MIN_SDK" \
     --lib "$ANDROID_JAR" \
     --output "$BUILD_DIR/dex" \

@@ -1,8 +1,6 @@
 package org.silverfox.mobile;
 
-import android.app.ActivityManager;
 import android.content.ContentResolver;
-import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -74,15 +72,6 @@ final class PhotoFiles {
         return new PhotoPlan(Native.inspectInput(file.getAbsolutePath()));
     }
 
-    static long budget(Context context) {
-        ActivityManager manager = context.getSystemService(ActivityManager.class);
-        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-        manager.getMemoryInfo(info);
-        if (info.lowMemory) return 0;
-        return PhotoPlan.budget(info.availMem, info.threshold, info.totalMem,
-                manager.getMemoryClass(), manager.isLowRamDevice());
-    }
-
     static Bitmap decode(File file, PhotoPlan plan, int sample) throws IOException {
         if (sample <= 0 || !plan.validSample(sample, (plan.orientedWidth() + sample - 1) / sample,
                 (plan.orientedHeight() + sample - 1) / sample)) throw new IOException("Unsafe sample");
@@ -138,14 +127,22 @@ final class PhotoFiles {
         }
     }
 
-    // Never decode a full export just to display it.
-    static Bitmap display(File output, WireModels.RenderResult result) throws IOException {
+    // Check the actual JPEG header without allocating the exported pixel grid.
+    static void verifyOutput(File output, WireModels.RenderResult result) throws IOException {
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(output.getPath(), opts);
         if (opts.outWidth != result.width || opts.outHeight != result.height
                 || !"image/jpeg".equals(opts.outMimeType)) throw new IOException("Invalid output size");
-        opts.inJustDecodeBounds = false;
+    }
+
+    static Bitmap display(File output, WireModels.RenderResult result) throws IOException {
+        verifyOutput(output, result);
+        return displayVerified(output, result);
+    }
+
+    static Bitmap displayVerified(File output, WireModels.RenderResult result) throws IOException {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = 1;
         while (Math.max(result.width, result.height) > 1536 * opts.inSampleSize) opts.inSampleSize *= 2;
         Bitmap after = BitmapFactory.decodeFile(output.getPath(), opts);

@@ -15,12 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Validates and copies user-selected JPEG/PNG images into an app-private cache directory
- * with a strict 20 MiB stream cap and explicit RAW/DNG rejection.
+ * with a strict 64 MiB stream cap and explicit RAW/DNG rejection.
  *
  * <p>Pure Java 8 so both Android SAF and the host Swing fallback share identical validation.
  */
 public final class InputMedia {
-    public static final long MAX_INPUT_BYTES = 20L * 1024L * 1024L;
+    public static final long MAX_INPUT_BYTES = 64L * 1024L * 1024L;
     private static final int BUFFER_SIZE = 32 * 1024;
 
     private static final String[] RAW_EXTENSIONS = new String[]{
@@ -160,7 +160,7 @@ public final class InputMedia {
     }
 
     /**
-     * Streams an input photo into {@code cacheWorkDir} under a strict 20 MiB cap,
+     * Streams an input photo into {@code cacheWorkDir} under a strict 64 MiB cap,
      * rejecting RAW/DNG and any non-JPEG/PNG content by magic bytes.
      */
     public static StagedInput stageToPrivateCache(
@@ -226,7 +226,7 @@ public final class InputMedia {
                     if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
                     total += n;
                     if (total > MAX_INPUT_BYTES) {
-                        throw new MediaException(ErrorKind.TOO_LARGE, "File stream exceeded 20 MiB cap");
+                        throw new MediaException(ErrorKind.TOO_LARGE, "File stream exceeded 64 MiB cap");
                     }
                     out.write(buf, 0, n);
                 }

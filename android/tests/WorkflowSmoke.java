@@ -38,7 +38,7 @@ public final class WorkflowSmoke {
             testTiming();
             testGestures();
             byte[] photo = fixture();
-            testStreams(dir, photo);
+            testStreams(dir, photo, args[0]);
             testSaveLifecycle(dir);
             testProviderCancellation(dir, photo);
             testCacheSweep(dir);
@@ -59,35 +59,37 @@ public final class WorkflowSmoke {
     }
 
     private static void testSamples() throws Exception {
-        long mib = PhotoPlan.MIB;
-        long high = PhotoPlan.budget(5000 * mib, 256 * mib, 8192 * mib, 512, false);
-        long low = PhotoPlan.budget(5000 * mib, 256 * mib, 8192 * mib, 512, true);
         for (int edge : new int[]{1024, 1537, 2000, 2048, 2049, 3073, 4032, 4096, 4097, 8192, 16384}) {
             PhotoPlan plan = header(512, edge, 6);
             int n = plan.previewSample();
             check(edge / n >= 1024 && (edge + n - 1) / n <= 2048, "native preview detail " + edge);
             check((edge + plan.beforeSample() - 1) / plan.beforeSample() <= 1536, "bounded before image");
         }
-        PhotoPlan nativeSize = header(3072, 2048, 1);
-        check(nativeSize.exportSample(high) == 1, "native >6 MP");
-        check(nativeSize.exportSample(high, nativeSize.smallerAfterLimit(1)) == 2,
-                "native limit changes next offer");
-        check(nativeSize.smallerAfterLimit(8) == 0, "bounded reduction");
-        check(!header(8000, 8000, 1).canSample(low) && header(8000, 8000, 1).canSample(high),
-                "device-dependent codec scratch guard");
-        check(header(4032, 3024, 1).exportSample(high) == 1, "12 MP with headroom");
-        check(header(3072, 2048, 1).exportSample(low) > 1, "low RAM device");
-        check(header(1024, 768, 1).exportSample(PhotoPlan.budget(128 * mib, 256 * mib,
-                2048 * mib, 256, false)) == 0, "do not allocate under acute pressure");
-        for (int[] dimensions : new int[][]{{5000, 2501}, {9000, 100}, {7999, 8001}, {8000, 8000}}) {
-            PhotoPlan plan = header(dimensions[0], dimensions[1], 6);
-            int n = plan.exportSample(high);
-            check(n >= 2 && (n & (n - 1)) == 0, "power of two sample");
-            check(plan.validSample(n, (plan.height + n - 1) / n, (plan.width + n - 1) / n), "round up");
-            check(plan.previewSample() >= n, "bounded preview");
-            check(plan.batchSample(high, false) == PhotoPlan.SKIP && plan.batchSample(high, true) == n,
-                    "skip or explicit reduction");
+        PhotoPlan camera = header(6720, 4480, 1);
+        check(camera.exportSample(false) == 1 && camera.dimensions(1).equals("6720 × 4480")
+                && camera.previewSample() == 4 && camera.beforeSample() == 8, "30 MP original independent of preview");
+        check(camera.exportSample(true) == 2 && camera.dimensions(2).equals("3360 × 2240")
+                && camera.exportSample(false) == 1, "explicit smaller does not change maximum");
+        PhotoPlan portrait = header(6720, 4480, 6);
+        check(portrait.dimensions(1).equals("4480 × 6720") && portrait.dimensions(2).equals("2240 × 3360")
+                && !portrait.validSample(1, 1120, 1680), "real oriented dimensions");
+        for (Strings w : new Strings[]{Strings.EN, Strings.KO}) {
+            check(w.exportSize(portrait.dimensions(1)).contains("4480 × 6720")
+                    && w.previewSize(portrait.dimensions(1), null).contains("4480 × 6720"), "maximum before and after");
         }
+        for (int[] dimensions : new int[][]{{5000, 2501}, {16384, 100}, {7999, 8001}, {8000, 8000}}) {
+            PhotoPlan plan = header(dimensions[0], dimensions[1], 6);
+            int n = plan.exportSample(true);
+            check(plan.exportSample(false) == 1 && plan.validSample(1, plan.height, plan.width), "maximum in batch");
+            check(n >= 2 && (n & (n - 1)) == 0 && (Math.max(plan.width, plan.height) + n - 1) / n <= 4096,
+                    "independent smaller sample");
+            check(plan.validSample(n, (plan.height + n - 1) / n, (plan.width + n - 1) / n), "round up");
+        }
+        check(header(1, 1, 1).exportSample(true) == 1, "no smaller pixel grid");
+        try {
+            header(8001, 8000, 1);
+            throw new AssertionError("over 64 MP");
+        } catch (WireModels.WireException expectedError) {}
         int[][] expected = {{2,3}, {-2,3}, {-2,-3}, {2,-3}, {3,2}, {-3,2}, {-3,-2}, {3,-2}};
         for (int i = 1; i <= 8; i++) {
             float[] matrix = header(3001, 2000, i).matrix();
@@ -125,7 +127,6 @@ public final class WorkflowSmoke {
     }
 
     private static void testSaveLifecycle(Path dir) throws Exception {
-        PhotoPlan plan = header(3072, 2048, 1);
         PhotoWorkflow run = new PhotoWorkflow();
         run.reset(1);
         long id = run.start(false);
@@ -134,8 +135,6 @@ public final class WorkflowSmoke {
         File small = Files.write(dir.resolve("smaller.jpg"), new byte[]{1, 2}).toFile();
         Item reduced = new Item("photo", Status.REDUCED, small, "");
         check(run.completePhoto(id, reduced) && run.cachedSmaller(), "cache approved reduction");
-        check(!plan.canRenderFull(0) && plan.canRenderFull(PhotoPlan.estimate(3072, 2048))
-                && !header(5000, 2600, 1).canRenderFull(Long.MAX_VALUE), "only offer full when safe");
         Item full = new Item("photo", Status.READY, Files.write(dir.resolve("full.jpg"), new byte[]{3, 4}).toFile(), "");
         run.cancelPreparation();
         check(!run.completePhoto(id, full) && run.snapshot().get(0) == reduced && run.exportable(run.generation),
@@ -152,6 +151,8 @@ public final class WorkflowSmoke {
         }
         check(run.completePhoto(run.generation, full) && !run.cachedSmaller()
                 && run.snapshot().get(0) == full, "explicit full upgrade without reselect");
+        check(run.completePhoto(run.generation, reduced) && run.cachedSmaller(),
+                "explicit smaller also available after maximum");
         check("renamed.jpg".equals(PhotoImport.optionalName(() -> "renamed.jpg"))
                 && PhotoImport.optionalName(() -> " ") == null
                 && PhotoImport.optionalName(() -> { throw new SecurityException(); }) == null, "optional provider name");
@@ -194,7 +195,7 @@ public final class WorkflowSmoke {
         return bytes.toByteArray();
     }
 
-    private static void testStreams(Path dir, byte[] bytes) throws Exception {
+    private static void testStreams(Path dir, byte[] bytes, String profiles) throws Exception {
         File cache = dir.toFile();
         for (int i = 0; i < 3; i++) {
             try {
@@ -218,6 +219,18 @@ public final class WorkflowSmoke {
             check(e.kind == InputMedia.ErrorKind.TOO_LARGE, "size measured from bytes");
         }
         check(cache.list().length == 0, "failed copies cleaned up");
+        // Trailing bytes after IEND exercise both actual caps with a tiny decoded raster.
+        byte[] extended = Arrays.copyOf(bytes, 20 * 1024 * 1024 + 1);
+        InputMedia.StagedInput staged = InputMedia.stageToPrivateCache(new ByteArrayInputStream(extended),
+                cache, "camera.png", null, -1);
+        PhotoPlan camera = new PhotoPlan(Native.inspectInput(staged.file.getPath()));
+        check(camera.width == 96 && camera.height == 48 && staged.file.length() == extended.length,
+                "over 20 MiB crosses staging and native probe unchanged");
+        File export = dir.resolve("extended.jpg").toFile();
+        PhotoRender.render(profiles, staged.file, export, RenderSettings.defaults(), camera, true,
+                camera.exportSample(false), (f, h, n) -> { throw new AssertionError("unexpected sample"); }, null);
+        check(ImageIO.read(export).getWidth() == 96 && Arrays.equals(extended, Files.readAllBytes(staged.file.toPath())),
+                "full native render above old encoded limit leaves source intact");
         InputMedia.StagedInput valid = InputMedia.stageToPrivateCache(new ByteArrayInputStream(bytes),
                 cache, "good.png", null, Long.MAX_VALUE);
         check(Arrays.equals(bytes, Files.readAllBytes(valid.file.toPath())), "reselect after repeated failures");
@@ -446,20 +459,25 @@ public final class WorkflowSmoke {
         ImageIO.write(new BufferedImage(5000, 2600, BufferedImage.TYPE_INT_RGB), "png", big);
         byte[] pristine = Files.readAllBytes(big.toPath());
         PhotoPlan large = new PhotoPlan(Native.inspectInput(big.getPath()));
-        long budget = 1024 * PhotoPlan.MIB;
-        check(large.oversized && large.batchSample(budget, false) == PhotoPlan.SKIP, "no implicit reduction");
-        String rejected = Native.render(profiles, big.getPath(), preview.getPath(), photo.request.toWireRequest().toJson(true));
+        check(large.exportSample(false) == 1, "maximum is never sampled");
+        // A real failed write must never trigger a smaller render or overwrite the input.
         try {
-            WireModels.RenderResult.parseResponse(rejected);
-            throw new AssertionError("unsafe full resolution accepted");
+            PhotoRender.render(profiles, big, dir.toFile(), photo.request, large,
+                    true, large.exportSample(false), (f, h, n) -> { throw new AssertionError("implicit retry"); }, null);
+            throw new AssertionError("directory accepted as output");
         } catch (WireModels.WireException expected) {
-            check("LIMIT".equals(expected.code) && !preview.exists(), "unsafe full fails without substitution");
+            check("WRITE".equals(expected.code) && !preview.exists(), "maximum failure without substitution");
         }
-        int factor = large.batchSample(budget, true);
+        try {
+            PhotoRender.render(profiles, big, big, photo.request, large,
+                    true, large.exportSample(true), WorkflowSmoke::subsample, null);
+            throw new AssertionError("reduced export overwrote original");
+        } catch (IOException expected) {}
+        int factor = large.exportSample(true);
         check(factor == 2 && large.previewSample() == 4, "distinct source samples");
         WireModels.RenderResult sampled = PhotoRender.render(profiles, big, preview, photo.request, large,
                 false, large.previewSample(), WorkflowSmoke::subsample, null);
-        check(sampled.width == 1024, "oversized input still previews");
+        check(sampled.width == 1024, "large input still previews");
         File reduced = dir.resolve("reduced.jpg").toFile();
         WireModels.RenderResult fallback = PhotoRender.render(profiles, big, reduced, photo.request, large,
                 true, factor, WorkflowSmoke::subsample, null);
@@ -492,11 +510,14 @@ public final class WorkflowSmoke {
             byte[] data = i == 1 ? new byte[10] : photo;
             Files.write(input, data);
             File output = dir.resolve("render" + i + ".jpg").toFile();
-            String response = Native.render(profiles, input.toString(), output.getPath(), snapshot.toWireRequest().toJson(true));
             try {
-                WireModels.RenderResult.parseResponse(response);
-                run.record(id, i, new Item("../../same.png", Status.READY, output, ""));
+                PhotoPlan plan = new PhotoPlan(Native.inspectInput(input.toString()));
+                WireModels.RenderResult result = PhotoRender.render(profiles, input.toFile(), output, snapshot,
+                        plan, true, plan.exportSample(false), (f, h, n) -> { throw new AssertionError("batch sample"); }, null);
+                check(result.width == 96 && result.height == 48, "maximum batch dimensions");
+                run.record(id, i, new Item("../../same.png", Status.READY, output, "", null, result));
             } catch (WireModels.WireException e) {
+                check(i == 1 && "INPUT".equals(e.code) && !output.exists(), "real batch input error");
                 run.record(id, i, new Item("bad.png", Status.FAILED, null, e.code));
             }
             check(Arrays.equals(data, Files.readAllBytes(input)), "original untouched");
@@ -509,7 +530,7 @@ public final class WorkflowSmoke {
         check(run.request.equals(snapshot) && !run.exportable(id), "retry uses original snapshot");
         check(!run.record(id, 1, run.snapshot().get(0)), "old run cannot replace retried item");
         check(!run.record(retry, 0, run.snapshot().get(2)), "do not overwrite success");
-        run.record(retry, 1, new Item("big.png", Status.SKIPPED, null, ""));
+        run.record(retry, 1, new Item("big.png", Status.FAILED, null, "LIMIT"));
         run.finish(retry, true);
         try {
             PhotoWorkflow.writeZip(run.snapshot(), snapshot, new OutputStream() {

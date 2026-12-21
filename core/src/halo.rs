@@ -82,24 +82,40 @@ const PER_CYCLE: f64 = 8.0;
 
 /// The plane `a` after scatter and halation, total light unchanged, edges mirrored. `px`: pixel size in um.
 pub fn spread(a: &[f32], w: usize, h: usize, px: f64, o: &Optics) -> Vec<f32> {
+    spread_impl(a, w, h, px, o, false).expect("non-compact spread uses infallible allocations")
+}
+
+/// Same padded full-plane transforms, with bounded scratch for the kernel transpose.
+pub(crate) fn spread_compact(a: &[f32], w: usize, h: usize, px: f64, o: &Optics) -> Result<Vec<f32>, String> {
+    spread_impl(a, w, h, px, o, true)
+}
+
+fn plane<T: Copy + Default>(w: usize, h: usize, name: &str) -> Result<Vec<T>, String> {
+    let len = w.checked_mul(h).ok_or_else(|| format!("{name} dimensions overflow: {w}x{h}"))?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len).map_err(|err| format!("{name} allocation failed ({w}x{h}): {err}"))?;
+    buf.resize(len, T::default());
+    Ok(buf)
+}
+
+fn spread_impl(a: &[f32], w: usize, h: usize, px: f64, o: &Optics, compact: bool) -> Result<Vec<f32>, String> {
     let reach = 2.0 * o.base.thickness_um;
     let m = ((8.0 * reach / px) as usize).min(2000);
     let (fw, fh) = (smooth(w + 2 * m), smooth(h + 2 * m));
     let signed = |i: usize, n: usize| if 2 * i > n { i as f64 - n as f64 } else { i as f64 };
 
-    let mut f = vec![Complex::<f32>::default(); fw * fh];
+    let mut f = if compact { plane(fw, fh, "FFT input")? } else { vec![Complex::<f32>::default(); fw * fh] };
     f.par_chunks_mut(fw).enumerate().for_each(|(y, row)| {
         let from = mirror(y as isize - m as isize, h) * w;
         for (x, v) in row.iter_mut().enumerate() {
             v.re = a[from + mirror(x as isize - m as isize, w)];
         }
     });
-    let mut f = forward(f, fw, fh);
+    let mut f = forward(f, fw, fh, compact)?;
 
     if o.halation.is_none_or(|q| q > 0.0) {
         let scale = (px / reach).powi(2);
-        let mut k = vec![Complex::<f32>::default(); fw * fh];
-        k.par_chunks_mut(fw).enumerate().for_each(|(y, row)| {
+        let kernel = |y, row: &mut [Complex<f32>]| {
             let dy = signed(y, fh);
             for (x, v) in row.iter_mut().enumerate() {
                 let dx = signed(x, fw);
@@ -109,10 +125,16 @@ pub fn spread(a: &[f32], w: usize, h: usize, px: f64, o: &Optics) -> Vec<f32> {
                     let t2 = ((dy + oy / 3.0).powi(2) + (dx + ox / 3.0).powi(2)) * scale;
                     sum += back(t2.sqrt(), o.base, o.density) / (1.0 + t2).powi(2);
                 }
-                v.re = (sum * scale / (9.0 * PI)) as f32;
+                *v = Complex::new((sum * scale / (9.0 * PI)) as f32, 0.0);
             }
-        });
-        let k = forward(k, fw, fh);
+        };
+        let k = if compact {
+            forward_rows(fw, fh, kernel)?
+        } else {
+            let mut k = vec![Complex::default(); fw * fh];
+            k.par_chunks_mut(fw).enumerate().for_each(|(y, row)| kernel(y, row));
+            forward(k, fw, fh, false)?
+        };
         let one = Complex::new(1.0f32, 0.0);
         let bounced = |v: Complex<f32>| v / (one - v * EMULSION);
         let total = bounced(k[0]).re;
@@ -137,26 +159,72 @@ pub fn spread(a: &[f32], w: usize, h: usize, px: f64, o: &Optics) -> Vec<f32> {
     }
 
     rows(&mut f, fh, true);
-    let mut f = transpose(&f, fh, fw);
+    f = transpose_fft(&f, fh, fw, compact)?;
     rows(&mut f, fw, true);
     let total = 1.0 / (fw * fh) as f32;
-    let mut out = vec![0f32; w * h];
+    let mut out = if compact { plane(w, h, "FFT output")? } else { vec![0f32; w * h] };
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
         let from = (y + m) * fw + m;
         for (v, c) in row.iter_mut().zip(&f[from..from + w]) {
             *v = (c.re * total).max(0.0);
         }
     });
-    out
+    Ok(out)
+}
+
+fn transpose_fft(a: &[Complex<f32>], w: usize, h: usize, compact: bool) -> Result<Vec<Complex<f32>>, String> {
+    if !compact {
+        return Ok(transpose(a, w, h));
+    }
+    // Keep the 16-column blocks of blur::transpose, which allocates its own destination.
+    const BLOCK: usize = 16;
+    let mut out = plane(h, w, "FFT transpose")?;
+    out.par_chunks_mut(h * BLOCK).enumerate().for_each(|(block, dst)| {
+        let x = block * BLOCK;
+        let cols = dst.len() / h;
+        for (y, row) in a.chunks_exact(w).enumerate() {
+            for (k, &v) in row[x..x + cols].iter().enumerate() {
+                dst[k * h + y] = v;
+            }
+        }
+    });
+    Ok(out)
 }
 
 /// Two-dimensional transform; the result lies on its side.
-fn forward(mut a: Vec<Complex<f32>>, w: usize, h: usize) -> Vec<Complex<f32>> {
+fn forward(mut a: Vec<Complex<f32>>, w: usize, h: usize, compact: bool) -> Result<Vec<Complex<f32>>, String> {
     rows(&mut a, w, false);
-    let mut t = transpose(&a, w, h);
+    let mut t = transpose_fft(&a, w, h, compact)?;
     drop(a);
     rows(&mut t, h, false);
-    t
+    Ok(t)
+}
+
+// While the image spectrum is live, avoid holding both a kernel and its
+// transpose. Transform complete rows in the same groups of four as forward(),
+// transpose into their final locations, then transform complete columns.
+fn forward_rows(w: usize, h: usize, fill: impl Fn(usize, &mut [Complex<f32>]) + Sync) -> Result<Vec<Complex<f32>>, String> {
+    const BAND: usize = 32;
+    let fft = FftPlanner::new().plan_fft_forward(w);
+    let mut t = plane(w, h, "FFT kernel")?;
+    let mut scratch = plane(w, BAND.min(h), "FFT kernel scratch")?;
+    for y in (0..h).step_by(BAND) {
+        let n = BAND.min(h - y);
+        let band = &mut scratch[..n * w];
+        band.par_chunks_mut(w * 4).enumerate().for_each(|(block, group)| {
+            for (i, row) in group.chunks_mut(w).enumerate() {
+                fill(y + block * 4 + i, row);
+            }
+            fft.process(group);
+        });
+        t.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
+            for (dst, row) in col[y..y + n].iter_mut().zip(band.chunks_exact(w)) {
+                *dst = row[x];
+            }
+        });
+    }
+    rows(&mut t, h, false);
+    Ok(t)
 }
 
 fn rows(a: &mut [Complex<f32>], n: usize, inverse: bool) {

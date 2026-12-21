@@ -9,12 +9,14 @@ use std::{
     path::Path,
 };
 
-pub const MAX_ENCODED_BYTES: u64 = 20 * 1024 * 1024;
-pub const MAX_DIM_PX: u32 = 8192;
-// Absolute ceiling, independent of Android's stricter per-device working budget.
-pub const MAX_PIXELS: u64 = 12_500_000;
+pub const MAX_ENCODED_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_DIM_PX: u32 = 16_384;
+pub const MAX_PIXELS: u64 = 64_000_000;
 pub const WORKING_LONG_EDGE: usize = 1024;
-const MAX_DECODE_ALLOC_BYTES: u64 = 80 * 1024 * 1024;
+// Separate the codec's internal allocation budget from its caller-owned
+// output raster. Opaque RGB16 PNG is the widest supported output format.
+const MAX_CODEC_BYTES: u64 = 80 * 1024 * 1024;
+const MAX_RASTER_BYTES: u64 = MAX_PIXELS * 6;
 
 // Separate from raster limits. The PNG decoder inflates iCCP during construction,
 // before Photo::from_decoder asks for a copy of the profile.
@@ -27,11 +29,7 @@ pub struct LoadedInput {
     pub working: Photo,
 }
 
-// Header probes never allocate the full raster. Android samples before crossing JNI.
-const PROBE_DIM: u32 = 16_384;
-const PROBE_PIXELS: u64 = 64_000_000;
-
-fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> {
+fn decoder(input: &Path) -> Result<impl ImageDecoder, EngineError> {
     if input.as_os_str().is_empty() {
         return Err(EngineError::new(
             ErrorCode::Input,
@@ -60,7 +58,7 @@ fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> 
     if meta.len() > MAX_ENCODED_BYTES {
         return Err(EngineError::new(
             ErrorCode::Limit,
-            "input file exceeds 20 MiB encoded size limit",
+            "input file exceeds 64 MiB encoded size limit",
         ));
     }
 
@@ -77,58 +75,55 @@ fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> 
     if bytes.len() as u64 > MAX_ENCODED_BYTES {
         return Err(EngineError::new(
             ErrorCode::Limit,
-            "input file exceeds 20 MiB encoded size limit",
+            "input file exceeds 64 MiB encoded size limit",
         ));
     }
 
     let format = sniff_jpeg_or_png(&bytes)?;
     if format == ImageFormat::Png {
-        prescan_png(&bytes, probe)?;
+        prescan_png(&bytes)?;
     } else if !has_jpeg_end(&bytes)? {
         // BitmapFactory may return a partial image on truncated JPEG streams.
         return Err(EngineError::new(ErrorCode::Decode, "incomplete JPEG"));
     }
 
     let mut limits = Limits::default();
-    limits.max_image_width = Some(if probe { PROBE_DIM } else { MAX_DIM_PX });
-    limits.max_image_height = Some(if probe { PROBE_DIM } else { MAX_DIM_PX });
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits.max_image_width = Some(MAX_DIM_PX);
+    limits.max_image_height = Some(MAX_DIM_PX);
+    limits.max_alloc = Some(MAX_CODEC_BYTES);
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
 
     let dec = reader.into_decoder().map_err(classify_image_error)?;
     let (w, h) = dec.dimensions();
-    validate_dimensions(w, h, probe)?;
+    validate_dimensions(w, h)?;
     if dec.color_type().has_alpha() {
         return Err(EngineError::new(
             ErrorCode::Input,
             "transparent images are not supported",
         ));
     }
+    if dec.total_bytes() > MAX_RASTER_BYTES {
+        return Err(EngineError::new(ErrorCode::Limit, "decoded image exceeds raster limit"));
+    }
     Ok(dec)
 }
 
-/// Inspect metadata only. Do not allocate the oversized pixel buffer.
+/// Inspect metadata without decoding pixels. Keep the v1 oversized flag for
+/// older clients. Every accepted header is eligible for full export.
 pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
-    let mut dec = decoder(input, true)?;
+    let mut dec = decoder(input)?;
     let (width, height) = dec.dimensions();
     let orientation = dec.orientation().map_err(classify_image_error)?.to_exif();
     Ok(serde_json::json!({
         "v": 1, "ok": true, "width": width, "height": height, "orientation": orientation,
-        "oversized": validate_dimensions(width, height, false).is_err(),
+        "oversized": false,
     }).to_string())
 }
 
 pub fn load_bounded_photo(input: &Path, full_resolution: bool) -> Result<LoadedInput, EngineError> {
-    let dec = decoder(input, false)?;
-    if dec.total_bytes() > MAX_DECODE_ALLOC_BYTES {
-        return Err(EngineError::new(
-            ErrorCode::Limit,
-            "decoded image exceeds preallocation memory limit",
-        ));
-    }
-
+    let dec = decoder(input)?;
     let source = Photo::from_decoder(dec).map_err(classify_image_error)?;
     let (source_width, source_height) = (source.w, source.h);
     let working = if full_resolution || source_width.max(source_height) <= WORKING_LONG_EDGE {
@@ -211,30 +206,23 @@ fn sniff_jpeg_or_png(bytes: &[u8]) -> Result<ImageFormat, EngineError> {
     ))
 }
 
-fn validate_dimensions(w: u32, h: u32, probe: bool) -> Result<(), EngineError> {
+fn validate_dimensions(w: u32, h: u32) -> Result<(), EngineError> {
     if w == 0 || h == 0 {
         return Err(EngineError::new(
             ErrorCode::Decode,
             "image has zero width or height",
         ));
     }
-    if probe {
-        return if w > PROBE_DIM || h > PROBE_DIM || u64::from(w) * u64::from(h) > PROBE_PIXELS {
-            Err(EngineError::new(ErrorCode::Limit, "image exceeds safe sampling limits"))
-        } else {
-            Ok(())
-        };
-    }
     if w > MAX_DIM_PX || h > MAX_DIM_PX {
         return Err(EngineError::new(
             ErrorCode::Limit,
-            "image dimension exceeds 8192 px limit",
+            "image dimension exceeds 16384 px limit",
         ));
     }
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(EngineError::new(
             ErrorCode::Limit,
-            "image exceeds native render limit, sample the source first",
+            "image exceeds 64 MP limit",
         ));
     }
     Ok(())
@@ -280,7 +268,7 @@ fn charge_png_metadata(kind: &[u8], data: &[u8], remaining: &mut usize) -> Resul
 }
 
 /// Inspect PNG chunks before any pixel buffer allocation to enforce dimensions, reject APNG, and reject alpha/tRNS.
-fn prescan_png(bytes: &[u8], probe: bool) -> Result<(), EngineError> {
+fn prescan_png(bytes: &[u8]) -> Result<(), EngineError> {
     let mut offset = 8usize;
     let mut saw_ihdr = false;
     let mut remaining = MAX_METADATA_BYTES;
@@ -340,7 +328,7 @@ fn prescan_png(bytes: &[u8], probe: bool) -> Result<(), EngineError> {
                 bytes[data_start + 7],
             ]);
             let color_type = bytes[data_start + 9];
-            validate_dimensions(w, h, probe)?;
+            validate_dimensions(w, h)?;
             match color_type {
                 0 | 2 | 3 => {}
                 4 | 6 => {
@@ -422,13 +410,11 @@ mod tests {
             encoder.write_image(&[20, 80, 100], 1, 1, ExtendedColorType::Rgb8).unwrap();
             assert!(bytes.len() < MAX_ENCODED_BYTES as usize);
             fs::write(&file, bytes).unwrap();
-            for probe in [true, false] {
-                if profile.len() > MAX_METADATA_BYTES {
-                    assert_eq!(decoder(&file, probe).err().unwrap().code, ErrorCode::Limit);
-                } else {
-                    let mut dec = decoder(&file, probe).unwrap();
-                    assert_eq!(dec.icc_profile().unwrap().unwrap(), profile);
-                }
+            if profile.len() > MAX_METADATA_BYTES {
+                assert_eq!(decoder(&file).err().unwrap().code, ErrorCode::Limit);
+            } else {
+                let mut dec = decoder(&file).unwrap();
+                assert_eq!(dec.icc_profile().unwrap().unwrap(), profile);
             }
         }
     }
@@ -464,15 +450,48 @@ mod tests {
     }
 
     #[test]
-    fn sampling_limits_do_not_relax_render_limits() {
-        for (w, h) in [(5000, 2501), (8193, 12), (8000, 8000)] {
-            assert!(validate_dimensions(w, h, true).is_ok());
-            assert!(validate_dimensions(w, h, false).is_err());
+    fn probe_and_render_share_one_raster_limit() {
+        for (w, h) in [(6720, 4480), (4480, 6720), (16384, 12), (8000, 8000)] {
+            assert!(validate_dimensions(w, h).is_ok());
         }
-        for (w, h) in [(0, 12), (16385, 1), (8000, 8001), (u32::MAX, u32::MAX)] {
-            assert!(validate_dimensions(w, h, true).is_err());
+        for (w, h) in [(0, 12), (16385, 1), (1, 16385), (8000, 8001), (u32::MAX, u32::MAX)] {
+            assert!(validate_dimensions(w, h).is_err());
         }
-        assert!(validate_dimensions(5000, 2500, false).is_ok());
+        assert_eq!(MAX_RASTER_BYTES, 8000 * 8000 * 6);
+    }
+
+    #[test]
+    fn full_jpeg_decode_accepts_max_axis_and_more_than_twenty_mib() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("wide.jpg");
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .write_image(&vec![70; 16384 * 2 * 3], 16384, 2, ExtendedColorType::Rgb8)
+            .unwrap();
+        fs::write(&file, bytes).unwrap();
+        // A bounded trailer exercises encoded-file handling without a large raster.
+        fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
+        let loaded = load_bounded_photo(&file, true).unwrap();
+        assert_eq!((loaded.working.w, loaded.working.h), (16384, 2));
+        assert_eq!(fs::metadata(&file).unwrap().len(), 20 * 1024 * 1024 + 1);
+    }
+
+    #[test]
+    fn camera_header_above_old_raster_limit_needs_no_pixel_allocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("camera.jpg");
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes).write_image(&[0; 3], 1, 1, ExtendedColorType::Rgb8).unwrap();
+        // Change only SOF0 dimensions. This is a header fixture, never a render.
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        bytes[sof + 5..sof + 7].copy_from_slice(&4480u16.to_be_bytes());
+        bytes[sof + 7..sof + 9].copy_from_slice(&6720u16.to_be_bytes());
+        fs::write(&file, bytes).unwrap();
+        let header: serde_json::Value = serde_json::from_str(&inspect_input(&file).unwrap()).unwrap();
+        assert_eq!(header["width"], 6720);
+        assert_eq!(header["height"], 4480);
+        assert_eq!(header["oversized"], false);
+        assert_eq!(decoder(&file).unwrap().total_bytes(), 6720 * 4480 * 3);
     }
 
     #[test]

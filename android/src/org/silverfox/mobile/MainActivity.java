@@ -1388,7 +1388,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             styleButton(openButton, p, true, false);
             styleButton(emptyOpenButton, p, true, false);
             saveButton.setEnabled(snap.canSave);
-            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(crystalMode, snap.batch, snap.reduced);
+            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(crystalMode, snap.batch, false);
             saveButton.setText(saveLabel);
             saveButton.setContentDescription(saveLabel);
             styleButton(saveButton, p, false, false);
@@ -1437,10 +1437,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 renderMetaView.setVisibility(View.VISIBLE);
                 String prefix = snap.batch ? snap.rendered.name + " · " : "";
                 if (!snap.batch && renderedStatistical && snap.plan != null) {
-                    prefix = w.previewSize(snap.plan.orientedWidth(), snap.plan.orientedHeight(),
+                    prefix = w.previewSize(snap.plan.dimensions(1),
                             snap.successes == 0 ? null : snap.items.get(0).result);
                 }
-                renderMetaView.setText(prefix + w.formatRenderSummary(snap.rendered.result, catalog));
+                renderMetaView.setText(prefix + w.formatRenderSummary(snap.rendered.result, catalog, snap.batch));
             } else {
                 previewView.setRenderedImage(snap.before, null, false, snap.before == null ? w.noPhoto : w.original());
                 boolean empty = snap.inputFile == null && !snap.batch;
@@ -1448,7 +1448,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 emptyStateOverlay.setVisibility(empty ? View.VISIBLE : View.GONE);
                 patchCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
                 patchCaptionView.setText(snap.batch ? w.selection(snap.items.size()) : w.original());
-                renderMetaView.setVisibility(View.GONE);
+                boolean showPlan = !crystalMode && snap.plan != null;
+                renderMetaView.setVisibility(showPlan ? View.VISIBLE : View.GONE);
+                if (showPlan) renderMetaView.setText(w.exportSize(snap.plan.dimensions(1)));
             }
 
             boolean crystalBusy = snap.busy == RenderController.BusyState.RENDERING_CRYSTAL;
@@ -1473,7 +1475,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         busyTextView.setText(w.crystalProgress(snap.fraction, snap.remainingSeconds));
                         break;
                     case PREPARING_PHOTO:
-                        busyTextView.setText(w.renderingPhoto());
+                        busyTextView.setText(w.renderingPhoto() + " · " + snap.plan.dimensions(snap.exportFactor));
                         break;
                     case SAVING:
                         busyTextView.setText(w.savingPhoto);
@@ -1828,10 +1830,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
         if (snap.batch && !WireModels.MODE_CRYSTAL.equals(snap.settings.mode)) {
             boolean retry = snap.request != null;
             new AlertDialog.Builder(this).setTitle(str().selection(snap.items.size()))
-                    .setMessage(str().batchOffer())
-                    .setPositiveButton(str().reduce(), (d, which) -> controller.process(id, true, retry))
-                    .setNegativeButton(str().skipLarge(), (d, which) -> controller.process(id, false, retry))
-                    .setNeutralButton(str().cancel, null).show();
+                    .setItems(new String[]{str().maximum(), str().smallerBatch()},
+                            (d, which) -> controller.process(id, which == 1, retry))
+                    .setNegativeButton(str().cancel, null).show();
         } else {
             controller.process(id, false, snap.batch && snap.request != null);
         }
@@ -1862,33 +1863,19 @@ public final class MainActivity extends Activity implements RenderController.Lis
         }
         if (snap.chooseSize) {
             Strings w = str();
-            WireModels.RenderResult cached = snap.items.get(0).result;
-            String smaller = w.smallerPhoto() + " · " + cached.width + " × " + cached.height;
-            AlertDialog.Builder choice = new AlertDialog.Builder(this).setTitle(w.sizeChoice());
-            if (controller.offerFull()) {
-                String full = w.saveAction(false, false, false) + " · "
-                        + snap.plan.orientedWidth() + " × " + snap.plan.orientedHeight();
-                choice.setItems(new String[]{full, smaller}, (dialog, which) -> {
-                    if (which == 0) controller.upgradeAndSave(snap.currentGeneration);
-                    else controller.beginSavePicker(snap.currentGeneration, 1);
-                });
-            } else {
-                choice.setMessage(w.smallOnly(cached.width, cached.height))
-                        .setPositiveButton(w.smallerPhoto(), (dialog, which) ->
-                                controller.beginSavePicker(snap.currentGeneration, 1));
+            String full = snap.plan.dimensions(1) + " · " + w.maximum();
+            String size = snap.plan.dimensions(snap.plan.exportSample(true));
+            PhotoWorkflow.Item item = snap.items.get(0);
+            if (item.status == PhotoWorkflow.Status.REDUCED) {
+                size = item.result.width + " × " + item.result.height;
             }
-            choice.setNegativeButton(w.cancel, null).show();
-            return;
-        }
-        int factor = controller.saveFactor();
-        if (factor > 1) {
-            new AlertDialog.Builder(this).setTitle(str().smallerPhoto())
-                    .setMessage(str().sampleOffer(snap.plan.orientedWidth(), snap.plan.orientedHeight(), factor))
-                    .setPositiveButton(str().smallerPhoto(), (dialog, which) ->
-                            controller.beginSavePicker(snap.currentGeneration, factor))
-                    .setNegativeButton(str().cancel, null).show();
+            String smaller = size + " · " + w.smallerPhoto();
+            new AlertDialog.Builder(this).setTitle(w.sizeChoice())
+                    .setItems(new String[]{full, smaller}, (dialog, which) ->
+                            controller.beginSavePicker(snap.currentGeneration, which == 1))
+                    .setNegativeButton(w.cancel, null).show();
         } else {
-            controller.beginSavePicker(snap.currentGeneration, factor);
+            controller.beginSavePicker(snap.currentGeneration, false);
         }
     }
 

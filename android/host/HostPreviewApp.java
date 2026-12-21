@@ -53,7 +53,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 
 /**
  * Host JVM Swing fallback UI driving the exact same production {@link Native} JNI bridge,
- * wire models, JPEG/PNG 20 MiB validator, EN/KO copy, and Silver/Dark body palettes as Android.
+ * wire models, JPEG/PNG 64 MiB validator, EN/KO copy, and Silver/Dark body palettes as Android.
  *
  * <p>Compile and run with JDK 17 (Java 8 bytecode) and {@code -Djava.library.path=<dir>} pointing
  * to the host-built {@code libsilverfox_mobile.so}:
