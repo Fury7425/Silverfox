@@ -2,7 +2,7 @@ package org.silverfox.mobile;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -32,6 +32,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -102,6 +103,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView renderMetaView;
     private TextView patchCaptionView;
 
+    private Button processButton, applyButton, editBatchButton, declineButton, reviewButton;
+    private TextView batchStatus;
+    private ProgressBar crystalBar;
     private LinearLayout busyBanner;
     private ProgressBar busySpinner;
     private TextView busyTextView;
@@ -187,7 +191,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             controller = new RenderController(this);
             pendingSaveGeneration = RenderController.NO_GENERATION;
             if (savedInstanceState != null) {
-                RenderController.RenderSettings restored = new RenderController.RenderSettings(
+                RenderSettings restored = new RenderSettings(
                         savedInstanceState.getString(STATE_MODE, WireModels.MODE_STATISTICAL),
                         savedInstanceState.getString(STATE_FILM, WireModels.DEFAULT_FILM_ID),
                         savedInstanceState.getInt(STATE_DEV, 0),
@@ -236,7 +240,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             if (snap.sourceDisplayName != null) {
                 outState.putString(STATE_INPUT_NAME, snap.sourceDisplayName);
             }
-            RenderController.RenderSettings s = snap.settings;
+            RenderSettings s = snap.settings;
             outState.putString(STATE_MODE, s.mode);
             outState.putString(STATE_FILM, s.filmId);
             outState.putInt(STATE_DEV, s.development);
@@ -246,6 +250,12 @@ public final class MainActivity extends Activity implements RenderController.Lis
             outState.putInt(STATE_GRADE, s.grade);
             outState.putInt(STATE_SEED, s.seed);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        previewView.endComparison();
+        super.onPause();
     }
 
     @Override
@@ -282,34 +292,55 @@ public final class MainActivity extends Activity implements RenderController.Lis
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_SAVE_PHOTO) {
-            long expectedGen = takePendingSaveGeneration();
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            long expectedGen = pendingSaveGeneration;
+            pendingSaveGeneration = RenderController.NO_GENERATION;
+            Uri destination;
+            try {
+                destination = resultCode == RESULT_OK && data != null ? data.getData() : null;
+            } catch (RuntimeException e) {
+                controller.clearPendingSaveGeneration();
+                showSimpleDialog(str().savePhoto, str().saveFailed);
                 return;
             }
-            if (!controller.saveRenderedToUri(data.getData(), expectedGen)) {
-                RenderController.UiSnapshot snap = controller.snapshot();
-                if (!isFinishing() && snap.busy == RenderController.BusyState.IDLE) {
-                    showSimpleDialog(str().savePhoto, str().noResultToSave);
-                }
+            if (destination == null) {
+                controller.clearPendingSaveGeneration();
+                return;
+            }
+            if (!controller.saveRenderedToUri(destination, expectedGen)) {
+                controller.clearPendingSaveGeneration();
+                showSimpleDialog(str().savePhoto, str().noResultToSave);
             }
             return;
         }
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+        if (requestCode != REQ_OPEN_PHOTO || resultCode != RESULT_OK || data == null) return;
+        List<Uri> photos = new ArrayList<>();
+        try {
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                if (clip.getItemCount() > PhotoWorkflow.MAX_SELECTION) {
+                    showSimpleDialog(str().openPhoto, str().selectionLimit());
+                    return;
+                }
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i).getUri();
+                    if (uri != null) photos.add(uri);
+                }
+            }
+            if (photos.isEmpty() && data.getData() != null) photos.add(data.getData());
+        } catch (RuntimeException e) {
+            showSimpleDialog(str().openPhoto, str().errReadFailed);
             return;
         }
-        Uri uri = data.getData();
-        if (requestCode == REQ_OPEN_PHOTO) {
-            controller.importPhotoUri(uri);
+        if (photos.isEmpty()) {
+            showSimpleDialog(str().openPhoto, str().errReadFailed);
+            return;
         }
-    }
-
-    private long takePendingSaveGeneration() {
-        long localGen = pendingSaveGeneration;
-        pendingSaveGeneration = RenderController.NO_GENERATION;
-        long controllerGen = controller != null
-                ? controller.consumePendingSaveGeneration()
-                : RenderController.NO_GENERATION;
-        return localGen > RenderController.NO_GENERATION ? localGen : controllerGen;
+        RenderController.UiSnapshot current = controller.snapshot();
+        if (current.batch && current.successes > 0) {
+            confirmDiscard(() -> controller.select(photos));
+        } else {
+            controller.select(photos);
+        }
     }
 
     private Strings str() {
@@ -404,8 +435,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
             LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 1.35f);
             leftLp.rightMargin = UiStyle.dp(this, 12);
-            previewColumn.setLayoutParams(leftLp);
-            split.addView(previewColumn);
+            ScrollView leftScroll = new ScrollView(this);
+            leftScroll.setLayoutParams(leftLp);
+            leftScroll.addView(previewColumn);
+            split.addView(leftScroll);
 
             ScrollView rightScroll = new ScrollView(this);
             rightScroll.setFillViewport(true);
@@ -593,7 +626,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
         previewFrame = new FrameLayout(this);
         LinearLayout.LayoutParams frameLp;
         if (isWideLayout()) {
-            frameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+            frameLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.max(UiStyle.dp(this, 240), Math.round(getResources().getDisplayMetrics().heightPixels * 0.48f)));
         } else {
             DisplayMetrics dm = getResources().getDisplayMetrics();
             int wellH = Math.max(UiStyle.dp(this, 260), Math.min(UiStyle.dp(this, 440), Math.round(dm.heightPixels * 0.42f)));
@@ -658,6 +692,30 @@ public final class MainActivity extends Activity implements RenderController.Lis
         renderMetaView.setLayoutParams(rmLp);
         previewColumn.addView(renderMetaView);
 
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        processButton = makeSegmentButton();
+        processButton.setOnClickListener(v -> requestProcess());
+        actions.addView(processButton);
+        applyButton = makeSegmentButton();
+        applyButton.setOnClickListener(v -> controller.apply(lastSnapshot.currentGeneration));
+        actions.addView(applyButton);
+        declineButton = makeSegmentButton();
+        declineButton.setOnClickListener(v -> controller.cancelActiveRender());
+        actions.addView(declineButton);
+        editBatchButton = makeSegmentButton();
+        editBatchButton.setOnClickListener(v -> {
+            long id = lastSnapshot.currentGeneration;
+            confirmDiscard(() -> controller.discardBatch(id));
+        });
+        actions.addView(editBatchButton);
+        previewColumn.addView(actions);
+        addTopMargin(actions, 8);
+
+        crystalBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        crystalBar.setMax(1000);
+        previewColumn.addView(crystalBar);
+
         // Busy banner with Cancel
         busyBanner = new LinearLayout(this);
         busyBanner.setOrientation(LinearLayout.HORIZONTAL);
@@ -719,7 +777,12 @@ public final class MainActivity extends Activity implements RenderController.Lis
         retryButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                controller.retryLastFailure();
+                if (lastSnapshot.error != null
+                        && lastSnapshot.error.category == RenderController.ErrorCategory.SAVE_FAILED) {
+                    launchSavePhotoPicker();
+                } else {
+                    controller.retryLastFailure();
+                }
             }
         });
         errorBanner.addView(retryButton);
@@ -740,6 +803,11 @@ public final class MainActivity extends Activity implements RenderController.Lis
         noticeTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         noticeBanner.addView(noticeTextView);
         previewColumn.addView(noticeBanner);
+        reviewButton = makeActionButton();
+        reviewButton.setOnClickListener(v -> reviewBatch());
+        previewColumn.addView(reviewButton);
+        batchStatus = makeHelpText();
+        previewColumn.addView(batchStatus);
     }
 
     private void buildControlsPanel() {
@@ -762,7 +830,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         evValueButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                applyEv(WireModels.DEFAULT_EV, true);
+                applyEv(WireModels.DEFAULT_EV);
             }
         });
         evHeader.addView(evValueButton);
@@ -782,7 +850,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 double ev = evFromProgress(progress);
                 updateEvReadout(ev);
                 if (!draggingEv) {
-                    applyEv(ev, true);
+                    applyEv(ev);
                 }
             }
 
@@ -794,7 +862,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {
                 draggingEv = false;
-                applyEv(evFromProgress(seekBar.getProgress()), true);
+                applyEv(evFromProgress(seekBar.getProgress()));
             }
         });
         cameraCard.addView(evSeekBar);
@@ -870,7 +938,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         grainValueButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                applyGrain(WireModels.DEFAULT_GRAIN, true);
+                applyGrain(WireModels.DEFAULT_GRAIN);
             }
         });
         grainHeader.addView(grainValueButton);
@@ -890,7 +958,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 double grain = grainFromProgress(progress);
                 updateGrainReadout(grain, true);
                 if (!draggingGrain) {
-                    applyGrain(grain, true);
+                    applyGrain(grain);
                 }
             }
 
@@ -903,7 +971,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             public void onStopTrackingTouch(SeekBar seekBar) {
                 draggingGrain = false;
                 if (seekBar.isEnabled()) {
-                    applyGrain(grainFromProgress(seekBar.getProgress()), true);
+                    applyGrain(grainFromProgress(seekBar.getProgress()));
                 }
             }
         });
@@ -941,14 +1009,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
             @Override
             public void onClick(View v) {
                 RenderController.UiSnapshot snap = controller.snapshot();
-                RenderController.RenderSettings cur = snap.settings;
+                RenderSettings cur = snap.settings;
                 int next = cur.seed == Integer.MAX_VALUE ? 1 : (cur.seed + 1);
                 if (next == 0) {
                     next = 1;
                 }
-                controller.updateSettings(new RenderController.RenderSettings(
+                controller.updateSettings(new RenderSettings(
                         cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, next
-                ), true);
+                ));
             }
         });
         seedRow.addView(nextSeedButton);
@@ -1145,6 +1213,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         modeDevelopButton.setText(w.modeDevelop);
         modeCrystalButton.setText(w.modeCrystals);
         modeHelpView.setTextColor(p.sub);
+        batchStatus.setTextColor(p.ink);
         patchCaptionView.setTextColor(p.sub);
         renderMetaView.setTextColor(p.sub);
 
@@ -1280,7 +1349,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         try {
             Strings w = str();
             ThemePalette p = pal();
-            RenderController.RenderSettings s = snap.settings;
+            RenderSettings s = snap.settings;
             WireModels.Catalog catalog = snap.catalog;
             WireModels.FilmInfo film = catalog != null ? catalog.findFilm(s.filmId) : null;
             boolean crystalMode = WireModels.MODE_CRYSTAL.equals(s.mode);
@@ -1307,7 +1376,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
             }
 
             // Save button enabled only when the current generation's render matches active settings and controller is idle
+            boolean idle = snap.busy == RenderController.BusyState.IDLE;
+            boolean selectable = snap.catalog != null && snap.busy != RenderController.BusyState.SAVING;
+            openButton.setEnabled(selectable);
+            emptyOpenButton.setEnabled(selectable);
             saveButton.setEnabled(snap.canSave);
+            saveButton.setText(snap.batch ? w.saveZip() : w.savePhoto);
+            saveButton.setContentDescription(saveButton.getText());
             styleButton(saveButton, p, false, false);
 
             // Mode toggle styling
@@ -1317,25 +1392,62 @@ public final class MainActivity extends Activity implements RenderController.Lis
             modeCrystalButton.setSelected(crystalMode);
             modeHelpView.setText(crystalMode ? w.modeCrystalsHelp : w.modeDevelopHelp);
 
+            controlsPanel.setVisibility(snap.locked || snap.offer != null || snap.busy == RenderController.BusyState.SAVING
+                    || snap.busy == RenderController.BusyState.IMPORTING_PHOTO ? View.GONE : View.VISIBLE);
+            boolean retry = snap.batch && snap.request != null && snap.successes > 0;
+            processButton.setText(snap.offer != null ? w.reduce() : retry ? w.retryRemaining()
+                    : w.process(crystalMode, snap.batch));
+            processButton.setVisibility(retry && snap.successes == snap.items.size() ? View.GONE : View.VISIBLE);
+            processButton.setEnabled(idle && (snap.inputFile != null || snap.batch));
+            styleButton(processButton, p, true, false);
+            applyButton.setText(w.applyCrop(snap.batch));
+            applyButton.setVisibility(snap.needsApply ? View.VISIBLE : View.GONE);
+            styleButton(applyButton, p, true, false);
+            declineButton.setText(w.cancel);
+            declineButton.setVisibility(snap.offer != null ? View.VISIBLE : View.GONE);
+            styleButton(declineButton, p, false, false);
+            editBatchButton.setVisibility(snap.locked && idle ? View.VISIBLE : View.GONE);
+            editBatchButton.setText(w.editBatch());
+            styleButton(editBatchButton, p, false, false);
+            reviewButton.setVisibility(snap.batch && idle && snap.successes > 0 ? View.VISIBLE : View.GONE);
+            reviewButton.setText(w.review());
+            styleButton(reviewButton, p, false, false);
+            batchStatus.setVisibility(snap.batch ? View.VISIBLE : View.GONE);
+            if (snap.batch) batchStatus.setText(w.batchSummary(snap.items, snap.successes));
+
             // Preview image & empty state
             if (snap.rendered != null && snap.rendered.bitmap != null) {
+                previewFrame.setVisibility(View.VISIBLE);
                 boolean renderedStatistical = WireModels.MODE_STATISTICAL.equals(snap.rendered.result.mode);
                 emptyStateOverlay.setVisibility(View.GONE);
                 previewView.setRenderedImage(
-                        snap.rendered.bitmap,
+                        snap.rendered.bitmap, snap.before,
                         renderedStatistical,
                         renderedStatistical ? w.previewAltStatistical : w.previewAltCrystal
                 );
                 patchCaptionView.setVisibility(View.VISIBLE);
-                patchCaptionView.setText(renderedStatistical ? w.centerPatchCaption : w.crystalPatchCaption);
+                patchCaptionView.setText((renderedStatistical ? w.centerPatchCaption : w.crystalPatchCaption)
+                        + (snap.before != null ? " " + w.holdBefore() : "") + (!renderedStatistical && !snap.needsApply && idle ? w.applied() : ""));
                 renderMetaView.setVisibility(View.VISIBLE);
-                renderMetaView.setText(w.formatRenderSummary(snap.rendered.result, catalog));
+                renderMetaView.setText((snap.batch ? snap.rendered.name + " · " : "")
+                        + w.formatRenderSummary(snap.rendered.result, catalog));
             } else {
-                previewView.setRenderedImage(null, false, w.noPhoto);
-                emptyStateOverlay.setVisibility(snap.inputFile == null ? View.VISIBLE : View.GONE);
-                patchCaptionView.setVisibility(View.GONE);
+                previewView.setRenderedImage(snap.before, null, false, snap.before == null ? w.noPhoto : w.original());
+                boolean empty = snap.inputFile == null && !snap.batch;
+                previewFrame.setVisibility(snap.batch || snap.offer != null ? View.GONE : View.VISIBLE);
+                emptyStateOverlay.setVisibility(empty ? View.VISIBLE : View.GONE);
+                patchCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
+                patchCaptionView.setText(snap.offer != null ? w.sampleOffer(snap.offer.width, snap.offer.height)
+                        : snap.batch ? w.selection(snap.items.size()) : snap.reduced ? w.sampled() : w.original());
                 renderMetaView.setVisibility(View.GONE);
             }
+
+            boolean crystalBusy = snap.busy == RenderController.BusyState.RENDERING_CRYSTAL;
+            boolean known = crystalBusy && snap.fraction >= 0 && snap.fraction < 1;
+            crystalBar.setVisibility(crystalBusy && (known || !reducedMotion) ? View.VISIBLE : View.GONE);
+            crystalBar.setIndeterminate(!known);
+            if (known) crystalBar.setProgress((int) (snap.fraction * 1000));
+            busySpinner.setVisibility(reducedMotion || crystalBusy ? View.GONE : View.VISIBLE);
 
             // Busy banner
             if (snap.busy != RenderController.BusyState.IDLE) {
@@ -1345,10 +1457,11 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         busyTextView.setText(w.loadingProfiles);
                         break;
                     case IMPORTING_PHOTO:
+                    case REVIEWING:
                         busyTextView.setText(w.loadingPhoto);
                         break;
                     case RENDERING_CRYSTAL:
-                        busyTextView.setText(w.developingCrystals);
+                        busyTextView.setText(w.crystalProgress(snap.fraction, snap.remainingSeconds));
                         break;
                     case SAVING:
                         busyTextView.setText(w.savingPhoto);
@@ -1357,7 +1470,16 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         busyTextView.setText(w.developingStatistical);
                         break;
                 }
-                cancelButton.setVisibility(snap.isRendering() ? View.VISIBLE : View.GONE);
+                if (snap.batch && snap.isRendering()) {
+                    for (int i = 0; i < snap.items.size(); i++) {
+                        if (snap.items.get(i).status == PhotoWorkflow.Status.WORKING) {
+                            busyTextView.setText((i + 1) + " / " + snap.items.size() + " · " + busyTextView.getText());
+                            break;
+                        }
+                    }
+                }
+                cancelButton.setVisibility(snap.isRendering() || snap.busy == RenderController.BusyState.IMPORTING_PHOTO
+                        ? View.VISIBLE : View.GONE);
             } else {
                 busyBanner.setVisibility(View.GONE);
             }
@@ -1535,10 +1657,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    RenderController.RenderSettings cur = controller.snapshot().settings;
-                    controller.updateSettings(new RenderController.RenderSettings(
+                    RenderSettings cur = controller.snapshot().settings;
+                    controller.updateSettings(new RenderSettings(
                             cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed
-                    ), true);
+                    ));
                 }
             });
             developmentChipsRow.addView(chip);
@@ -1560,10 +1682,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
             chip.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    RenderController.RenderSettings cur = controller.snapshot().settings;
-                    controller.updateSettings(new RenderController.RenderSettings(
+                    RenderSettings cur = controller.snapshot().settings;
+                    controller.updateSettings(new RenderSettings(
                             cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed
-                    ), true);
+                    ));
                 }
             });
             gradeChipsRow.addView(chip);
@@ -1615,41 +1737,39 @@ public final class MainActivity extends Activity implements RenderController.Lis
     }
 
     private void selectMode(String mode) {
-        RenderController.RenderSettings cur = controller.snapshot().settings;
+        RenderSettings cur = controller.snapshot().settings;
         if (cur.mode.equals(mode)) {
             return;
         }
-        controller.updateSettings(new RenderController.RenderSettings(
-                mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed
-        ), true);
+        controller.updateSettings(cur.withMode(mode));
     }
 
     private void selectFilm(WireModels.FilmInfo film) {
         RenderController.UiSnapshot snap = controller.snapshot();
-        RenderController.RenderSettings cur = snap.settings;
+        RenderSettings cur = snap.settings;
         String resolvedPrint = snap.catalog != null
                 ? snap.catalog.resolvePrintForFilm(film, cur.printId)
                 : film.defaultPrint;
-        controller.updateSettings(new RenderController.RenderSettings(
+        controller.updateSettings(new RenderSettings(
                 cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed
-        ), true);
+        ));
     }
 
-    private void applyEv(double ev, boolean renderNow) {
-        RenderController.RenderSettings cur = controller.snapshot().settings;
-        controller.updateSettings(new RenderController.RenderSettings(
+    private void applyEv(double ev) {
+        RenderSettings cur = controller.snapshot().settings;
+        controller.updateSettings(new RenderSettings(
                 cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed
-        ), renderNow);
+        ));
     }
 
-    private void applyGrain(double grain, boolean renderNow) {
-        RenderController.RenderSettings cur = controller.snapshot().settings;
+    private void applyGrain(double grain) {
+        RenderSettings cur = controller.snapshot().settings;
         if (WireModels.MODE_CRYSTAL.equals(cur.mode)) {
             return;
         }
-        controller.updateSettings(new RenderController.RenderSettings(
+        controller.updateSettings(new RenderSettings(
                 cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed
-        ), renderNow);
+        ));
     }
 
     private static double evFromProgress(int progress) {
@@ -1671,19 +1791,62 @@ public final class MainActivity extends Activity implements RenderController.Lis
         return (int) Math.max(0, Math.min(GRAIN_STEPS, Math.round(grain * 10.0)));
     }
 
+    private void reviewBatch() {
+        RenderController.UiSnapshot snapshot = controller.snapshot();
+        List<Integer> indices = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (int i = 0; i < snapshot.items.size(); i++) {
+            PhotoWorkflow.Item item = snapshot.items.get(i);
+            if (item.output == null) continue;
+            indices.add(i);
+            labels.add((i + 1) + ". " + item.name);
+        }
+        new AlertDialog.Builder(this).setTitle(str().review())
+                .setItems(labels.toArray(new String[0]), (dialog, which) ->
+                        controller.review(snapshot.currentGeneration, indices.get(which)))
+                .setNegativeButton(str().close, null).show();
+    }
+
+    private void confirmDiscard(Runnable action) {
+        new AlertDialog.Builder(this).setMessage(str().discardQuestion())
+                .setNegativeButton(str().cancel, null)
+                .setPositiveButton(str().discard(), (dialog, which) -> action.run()).show();
+    }
+
+    private void requestProcess() {
+        if (draggingEv || draggingGrain) return;
+        RenderController.UiSnapshot snap = lastSnapshot;
+        long id = snap.currentGeneration;
+        if (snap.offer != null) {
+            controller.approveSample(id);
+        } else if (snap.batch) {
+            boolean retry = snap.successes > 0;
+            new AlertDialog.Builder(this).setTitle(str().selection(snap.items.size()))
+                    .setMessage(str().batchOffer())
+                    .setPositiveButton(str().reduce(), (d, which) -> controller.process(id, true, retry))
+                    .setNegativeButton(str().skipLarge(), (d, which) -> controller.process(id, false, retry))
+                    .setNeutralButton(str().cancel, null).show();
+        } else {
+            controller.process(id, false, false);
+        }
+    }
+
     private void launchOpenPhotoPicker() {
+        if (!openButton.isEnabled()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("image/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
         try {
             startActivityForResult(intent, REQ_OPEN_PHOTO);
-        } catch (ActivityNotFoundException e) {
+        } catch (RuntimeException e) {
             showSimpleDialog(str().openPhoto, str().errPickerUnavailable);
         }
     }
 
     private void launchSavePhotoPicker() {
+        if (draggingEv || draggingGrain) return;
         RenderController.ExportTarget target = controller.beginSavePicker();
         if (target == null) {
             RenderController.UiSnapshot snap = controller.snapshot();
@@ -1692,19 +1855,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
             }
             return;
         }
-        String suggested = InputMedia.suggestedExportFilename(
-                target.sourceDisplayName,
-                target.output.result.film,
-                WireModels.MODE_CRYSTAL.equals(target.output.result.mode)
-        );
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("image/jpeg");
-        intent.putExtra(Intent.EXTRA_TITLE, suggested);
+        intent.setType(target.zip ? "application/zip" : "image/jpeg");
+        intent.putExtra(Intent.EXTRA_TITLE, target.filename);
         pendingSaveGeneration = target.generation;
         try {
             startActivityForResult(intent, REQ_SAVE_PHOTO);
-        } catch (ActivityNotFoundException e) {
+        } catch (RuntimeException e) {
             pendingSaveGeneration = RenderController.NO_GENERATION;
             controller.clearPendingSaveGeneration();
             showSimpleDialog(str().savePhoto, str().errPickerUnavailable);
@@ -1782,8 +1940,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                     public void onClick(DialogInterface dialog, int which) {
                         dialog.dismiss();
                         if (which >= 0 && which < compatible.size()) {
-                            RenderController.RenderSettings cur = controller.snapshot().settings;
-                            controller.updateSettings(new RenderController.RenderSettings(
+                            RenderSettings cur = controller.snapshot().settings;
+                            controller.updateSettings(new RenderSettings(
                                     cur.mode,
                                     cur.filmId,
                                     cur.development,
@@ -1792,7 +1950,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                                     compatible.get(which).id,
                                     0,
                                     cur.seed
-                            ), true);
+                            ));
                         }
                     }
                 })

@@ -12,7 +12,7 @@ use silverfox_core::{
     bake::Space,
     export,
     profile::Polarity,
-    render::render_crystals,
+    render::inspect_crystals,
 };
 use std::{
     fs::{self, OpenOptions},
@@ -66,6 +66,7 @@ pub fn render_impl(
     input: &Path,
     output: &Path,
     request_json: &str,
+    progress: &(dyn Fn(f64) + Sync),
 ) -> Result<String, EngineError> {
     let started = Instant::now();
     let req = RenderRequest::parse(request_json)?;
@@ -191,7 +192,7 @@ pub fn render_impl(
                         area_mm: Some(area),
                     };
                     let (frame, count) =
-                        render_crystals(&lib, view, &params, Space::Srgb, &crystals, &|_| {})
+                        inspect_crystals(&lib, view, &params, Space::Srgb, &crystals, progress)
                             .map_err(|_| {
                                 EngineError::new(ErrorCode::Render, "crystal render failed")
                             })?;

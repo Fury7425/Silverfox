@@ -44,7 +44,7 @@ public final class WireModels {
         }
     }
 
-    private static Map<String, Object> parseEnvelope(String rawJson) throws WireException {
+    static Map<String, Object> parseEnvelope(String rawJson) throws WireException {
         if (rawJson == null || rawJson.trim().isEmpty()) {
             throw new WireException("empty_response", "Native engine returned an empty response.");
         }

@@ -247,6 +247,21 @@ impl Renderer {
 /// Develop every crystal of the film and print through the dye clouds. Slow: minutes for a whole frame. The user's grain strength does not apply.
 /// Returns the picture and the number of crystals in it. `progress` gets the finished share.
 pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &Crystals, progress: &dyn Fn(f64)) -> Result<(Frame, f64), String> {
+    render_crystals_impl(lib, view, p, space, c, progress, None)
+}
+
+/// Report the fraction of crystal dye work completed, by layer and tile, for small
+/// inspections where there may be only one or two rows of tiles. Calls are serialized.
+pub fn inspect_crystals(
+    lib: &Library, view: View, p: &Params, space: Space, c: &Crystals, progress: &(dyn Fn(f64) + Sync),
+) -> Result<(Frame, f64), String> {
+    render_crystals_impl(lib, view, p, space, c, &|_| {}, Some(progress))
+}
+
+fn render_crystals_impl(
+    lib: &Library, view: View, p: &Params, space: Space, c: &Crystals,
+    progress: &dyn Fn(f64), dye_progress: Option<&(dyn Fn(f64) + Sync)>,
+) -> Result<(Frame, f64), String> {
     if !(0.1..=20.0).contains(&c.cell_um) || !(0.1..=1000.0).contains(&c.pixel_um) {
         return Err("cells must be 0.1 to 20 um, output pixels 0.1 to 1000 um".into());
     }
@@ -268,7 +283,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
         return Err(format!("{nx} x {ny} pixels: choose another output pixel size"));
     }
     let cells = |um: f64| (um / c.cell_um).round() as i64;
-    let rgb = crystals::picture(
+    let rgb = crystals::picture_with_progress(
         &emulsion,
         &Latent { layers: &layers, w: view.w, h: view.h, px },
         (clouds, gain),
@@ -279,6 +294,7 @@ pub fn render_crystals(lib: &Library, view: View, p: &Params, space: Space, c: &
         (cells(view.x0 as f64 * px), cells(view.y0 as f64 * px)),
         p.seed as u64,
         progress,
+        dye_progress,
     );
     Ok((Frame { w: nx, h: ny, rgb }, emulsion.count(nx as f64 * ny as f64 * pixel * pixel)))
 }

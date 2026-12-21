@@ -16,6 +16,18 @@ public final class Native {
 
     public static native String catalog(String profilesDir);
 
+    public static native String inspectInput(String inputPath);
+
+    /** Called serially from native pool threads during the crystal dye computation. */
+    public interface Progress {
+        void onProgress(double fraction);
+    }
+
+    public static native String renderWithProgress(
+            String profilesDir, String inputPath, String outputPath, String requestJson,
+            Progress progress
+    );
+
     public static native String render(
             String profilesDir,
             String inputPath,

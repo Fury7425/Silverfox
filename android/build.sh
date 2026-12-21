@@ -140,7 +140,7 @@ for candidate in "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
 done
 [[ -n "$READELF" ]] || die "NDK llvm-readelf is required to verify the native library."
 DYNSYMS="$(LC_ALL=C "$READELF" --wide --dyn-syms "$SO_PATH")"
-for entry in catalog render; do
+for entry in catalog render renderWithProgress inspectInput; do
     awk -v sym="Java_org_silverfox_mobile_Native_$entry" \
         '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" && $8 == sym { found=1 } END { exit !found }' \
         <<<"$DYNSYMS" || die "The native library must define Java_org_silverfox_mobile_Native_$entry."
@@ -221,12 +221,12 @@ while IFS= read -r src; do
 done < <(find "$ANDROID_DIR/src" "$BUILD_DIR/gen" -type f -name '*.java' | LC_ALL=C sort)
 (( ${#JAVA_SOURCES[@]} > 0 )) || die "No Java sources found."
 
+# Use JDK 8 signatures for lambda bootstrapping. The SDK stub LambdaMetafactory
+# lacks metafactory(), and D8 desugars the resulting call sites for minSdk 26.
 "$JAVAC" \
-    -source 8 \
-    -target 8 \
+    --release 8 \
     -encoding UTF-8 \
-    -Xlint:-options \
-    -bootclasspath "$ANDROID_JAR" \
+    -classpath "$ANDROID_JAR" \
     -d "$BUILD_DIR/classes" \
     "${JAVA_SOURCES[@]}"
 

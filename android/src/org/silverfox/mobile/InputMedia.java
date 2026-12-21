@@ -152,8 +152,9 @@ public final class InputMedia {
         if (in == null) {
             throw new MediaException(ErrorKind.IO_ERROR, "Input stream is null");
         }
-        if (reportedSize > MAX_INPUT_BYTES) {
-            throw new MediaException(ErrorKind.TOO_LARGE, "Reported file size exceeds 20 MiB: " + reportedSize);
+        // Provider sizes may be unknown, stale or forged. Count the actual stream instead.
+        if (displayName != null && displayName.length() > 160) {
+            displayName = displayName.substring(0, 120) + displayName.substring(displayName.length() - 40);
         }
         if (looksLikeRawHint(displayName, mimeType)) {
             throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "RAW/DNG files are not supported");
@@ -170,6 +171,7 @@ public final class InputMedia {
                 if (n < 0) {
                     break;
                 }
+                if (n == 0) throw new IOException("Empty header read");
                 headRead += n;
             }
         } catch (IOException e) {
@@ -193,16 +195,14 @@ public final class InputMedia {
         long total = 0L;
         boolean success = false;
         try {
-            FileOutputStream out = new FileOutputStream(partFile);
-            try {
+            try (FileOutputStream out = new FileOutputStream(partFile)) {
                 out.write(header, 0, headRead);
                 total += headRead;
                 byte[] buf = new byte[BUFFER_SIZE];
                 int n;
                 while ((n = in.read(buf)) >= 0) {
-                    if (n == 0) {
-                        continue;
-                    }
+                    if (n == 0) throw new IOException("Empty stream read");
+                    if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
                     total += n;
                     if (total > MAX_INPUT_BYTES) {
                         throw new MediaException(ErrorKind.TOO_LARGE, "File stream exceeded 20 MiB cap");
@@ -210,17 +210,12 @@ public final class InputMedia {
                     out.write(buf, 0, n);
                 }
                 out.flush();
-            } finally {
-                try {
-                    out.close();
-                } catch (IOException ignored) {
-                }
             }
             moveAtomically(partFile, finalFile);
             success = true;
             String safeName = (displayName == null || displayName.trim().isEmpty())
                     ? ("photo." + ext)
-                    : displayName.trim();
+                    : displayName.trim().replaceAll("[\\p{Cntrl}\u202a-\u202e\u2066-\u2069]", "_");
             return new StagedInput(finalFile, safeName, ext, total);
         } catch (MediaException e) {
             throw e;
@@ -279,11 +274,11 @@ public final class InputMedia {
             }
             base = base.replaceAll("[^A-Za-z0-9._-]", "_");
             if (!base.isEmpty()) {
-                stem = base;
+                stem = base.substring(0, Math.min(96, base.length()));
             }
         }
         String suffix = (filmId != null && !filmId.isEmpty()) ? ("_" + filmId) : "";
-        String modeTag = crystalMode ? "_crystals" : "";
+        String modeTag = crystalMode ? "_crystals_crop" : "";
         return stem + suffix + modeTag + ".jpg";
     }
 }

@@ -75,6 +75,15 @@ public final class HostSmoke {
             writeSyntheticTestPng(inputPng, SYNTH_W, SYNTH_H);
             check(inputPng.isFile() && inputPng.length() > 0L, "Synthetic PNG was not written");
 
+            Map<String, Object> header = requireOkEnvelope(Native.inspectInput(inputPng.getPath()), "inspect");
+            check(!reqBoolean(header, "oversized") && reqInt(header, "width") == SYNTH_W, "PNG header");
+            for (String format : new String[]{"png", "jpg"}) {
+                File big = tempDir.resolve("large." + format).toFile();
+                ImageIO.write(new BufferedImage(3001, 2000, BufferedImage.TYPE_INT_RGB), format, big);
+                header = requireOkEnvelope(Native.inspectInput(big.getPath()), "large " + format);
+                check(reqBoolean(header, "oversized") && reqInt(header, "height") == 2000, "large image");
+            }
+
             // 3. Statistical mode ("Develop", <= 1024 px)
             File statOut = tempDir.resolve("out-statistical.jpg").toFile();
             String statReq = buildRenderRequestJson("statistical", "kodak_portra_400", 0, 0.0, 1.0, defaultPrint, 0, 1);
@@ -108,12 +117,19 @@ public final class HostSmoke {
             // 4. Crystal mode ("Inspect crystals", central 1 mm, 4 um/px)
             File crystalOut = tempDir.resolve("out-crystal.jpg").toFile();
             String crystalReq = buildRenderRequestJson("crystal", "kodak_portra_400", 0, 0.0, 1.0, defaultPrint, 0, 1);
-            String crystalRespRaw = Native.render(
+            List<Double> progress = new ArrayList<>();
+            String crystalRespRaw = Native.renderWithProgress(
                     profilesDir.getAbsolutePath(),
                     inputPng.getAbsolutePath(),
                     crystalOut.getAbsolutePath(),
-                    crystalReq
+                    crystalReq, progress::add
             );
+            check(progress.size() > 3 && progress.get(0) == 0.0
+                    && progress.get(progress.size() - 1) == 1.0, "missing dye progress");
+            for (int i = 1; i < progress.size(); i++) {
+                check(progress.get(i) > progress.get(i - 1), "out-of-order progress");
+            }
+            System.out.println("[HostSmoke] dye fractions " + progress);
             Map<String, Object> crystalResp = requireOkEnvelope(crystalRespRaw, "render(crystal)");
             check("crystal".equals(reqString(crystalResp, "mode")), "crystal mode mismatch");
             int cryW = reqInt(crystalResp, "width");

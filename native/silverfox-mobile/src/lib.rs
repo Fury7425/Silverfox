@@ -8,6 +8,7 @@ pub mod protocol;
 
 pub use jni_bridge::{
     Java_org_silverfox_mobile_Native_catalog, Java_org_silverfox_mobile_Native_render,
+    Java_org_silverfox_mobile_Native_renderWithProgress,
 };
 pub use protocol::{ErrorCode, error_json};
 
@@ -39,7 +40,7 @@ pub fn render(
     request_json: &str,
 ) -> Result<String, String> {
     match catch_unwind(AssertUnwindSafe(|| {
-        engine::render_impl(profiles, input, output, request_json)
+        engine::render_impl(profiles, input, output, request_json, &|_| {})
     })) {
         Ok(Ok(json)) => Ok(json),
         Ok(Err(err)) => Err(err.to_json()),

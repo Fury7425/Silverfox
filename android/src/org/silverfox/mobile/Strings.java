@@ -238,7 +238,7 @@ public final class Strings {
     public static final Strings EN = new Strings(
             false,
             "Silverfox",
-            "Choose a photo",
+            "Choose photos",
             "Save",
             "Sources & About",
             "한국어",
@@ -249,14 +249,14 @@ public final class Strings {
             "Retry",
             "Close",
             "Your photo, on film",
-            "Choose a JPEG or PNG photo (up to 20 MiB). Everything runs offline on this device.",
+            "Choose one or more JPEG or PNG photos (20 MiB each). Set the film, then tap Develop.",
             "No photo",
             "Verifying film data…",
             "Reading photo…",
             "Developing photo (up to 1024 px)…",
             "Developing single crystals (central 1 mm, 4 µm/px)…",
             "Saving photo…",
-            "Development cancelled. Showing the last completed result.",
+            "Cancelled.",
             "Saved: ",
             "The file could not be saved",
             "Develop a photo first before saving.",
@@ -265,7 +265,7 @@ public final class Strings {
             "Inspect crystals",
             "Central 1 mm patch developed crystal by crystal at 4 µm/px.",
             "Centre box marks the 1 mm patch inspected in crystal mode.",
-            "Central 1 mm × 1 mm on a 36 mm frame, 4 µm per pixel.",
+            "Central 1 × 1 mm crop only · 4 µm/px.",
             "Camera",
             "Film",
             "Print",
@@ -321,14 +321,14 @@ public final class Strings {
             "다시 시도",
             "닫기",
             "내 사진을 필름으로",
-            "JPEG 또는 PNG 사진(최대 20 MiB)을 선택하세요. 모든 과정이 기기 안에서 오프라인으로 실행됩니다.",
+            "JPEG 또는 PNG 사진을 하나 이상 선택한 뒤 (각 20 MiB 이하) 필름을 설정하고 현상을 누르세요.",
             "사진 없음",
             "필름 데이터 확인 중…",
             "사진 읽는 중…",
             "사진 현상 중 (최대 1024 px)…",
             "결정 하나하나 현상 중 (중앙 1 mm, 4 µm/px)…",
             "사진 저장 중…",
-            "현상을 취소했습니다. 마지막 완성 결과를 유지합니다.",
+            "취소했습니다.",
             "저장했습니다: ",
             "파일을 저장할 수 없습니다",
             "저장하기 전에 먼저 사진을 현상하세요.",
@@ -337,7 +337,7 @@ public final class Strings {
             "결정 확대",
             "중앙 1 mm 영역을 4 µm/px로 결정 하나하나 현상합니다.",
             "중앙의 사각형은 결정 확대 모드에서 확인하는 1 mm 영역입니다.",
-            "36 mm 프레임의 중앙 1 mm × 1 mm 영역, 픽셀당 4 µm.",
+            "중앙 1 × 1 mm만 잘라낸 사진 · 픽셀당 4 µm.",
             "카메라",
             "필름",
             "인화",
@@ -473,5 +473,66 @@ public final class Strings {
         }
         sb.append(String.format(Locale.US, " · %.0f ms", Double.valueOf(r.elapsedMs)));
         return sb.toString();
+    }
+
+    String review() { return ko ? "결과 보기" : "Review results"; }
+    String saveZip() { return ko ? "ZIP 저장" : "Save ZIP"; }
+    String original() { return ko ? "원본 미리보기" : "Original preview"; }
+    String sampled() { return ko ? "축소본 미리보기" : "Reduced copy"; }
+    String holdBefore() { return ko ? "길게 눌러 원본과 비교하세요." : "Hold to see before."; }
+    String applied() { return ko ? " 적용됨" : " Applied."; }
+    String applyCrop(boolean batch) {
+        return ko ? "잘라낸 사진 적용" : batch ? "Apply crops" : "Apply crop";
+    }
+    String process(boolean crystal, boolean batch) {
+        if (crystal) return batch ? (ko ? "일괄 결정 확대" : "Inspect batch") : (ko ? "결정 미리보기" : "Preview crystals");
+        return batch ? (ko ? "일괄 현상" : "Develop batch") : (ko ? "사진 현상" : "Develop photo");
+    }
+    String retryRemaining() { return ko ? "나머지 재시도" : "Retry remaining"; }
+    String editBatch() { return ko ? "설정 변경" : "Edit batch"; }
+    String discard() { return ko ? "삭제" : "Discard results"; }
+    String discardQuestion() {
+        return ko ? "저장하지 않은 일괄 처리 결과를 삭제할까요? 원본은 그대로 유지됩니다."
+                : "Discard these batch results? Save the ZIP first to keep them. Originals stay unchanged.";
+    }
+    String reduce() { return ko ? "축소본 사용" : "Use smaller copies"; }
+    String skipLarge() { return ko ? "큰 사진 건너뛰기" : "Skip large photos"; }
+    String selection(int count) { return ko ? count + "장 선택됨" : count + " photos selected"; }
+    String selectionLimit() {
+        return ko ? "한 번에 최대 64장까지 선택하세요." : "Select up to 64 photos at a time.";
+    }
+    String sampleOffer(int w, int h) {
+        return w + " × " + h + (ko ? " · 6 MP 또는 한 변 8192 px를 초과합니다. 원본을 유지하고 축소한 JPEG 사본을 사용할까요?"
+                : " exceeds 6 MP or 8192 px per side. Use a smaller JPEG copy? Your original stays unchanged.");
+    }
+    String batchOffer() {
+        return ko ? "6 MP 또는 한 변 8192 px를 넘는 사진은 축소한 JPEG 사본을 사용할까요? 원본은 그대로 유지됩니다."
+                : "For photos over 6 MP or 8192 px per side, use smaller JPEG copies or skip them? Originals stay unchanged.";
+    }
+    String crystalProgress(double fraction, long seconds) {
+        if (fraction < 0) return developingCrystals;
+        if (fraction >= 1) return ko ? "마무리 중…" : "Finishing crop…";
+        String label = (ko ? "결정 현상 " : "Crystal layers ") + (int) (fraction * 100) + "%";
+        if (seconds < 0) return label;
+        return label + (ko ? " · 약 " + seconds + "초 남음" : " · about " + seconds + " s left");
+    }
+    String batchSummary(java.util.List<PhotoWorkflow.Item> items, int successes) {
+        StringBuilder text = new StringBuilder();
+        text.append(successes).append(" / ").append(items.size()).append(ko ? " 완료" : " ready");
+        for (int i = 0; i < items.size(); i++) {
+            PhotoWorkflow.Item item = items.get(i);
+            text.append('\n').append(i + 1).append(". ");
+            if (item.name != null && !item.name.isEmpty()) text.append(item.name).append(" · ");
+            switch (item.status) {
+                case WORKING: text.append(ko ? "처리 중" : "Processing…"); break;
+                case FAILED: text.append(ko ? "실패 · " : "Failed · ").append(item.detail); break;
+                case SKIPPED: text.append(ko ? "크기 초과로 건너뜀" : "Skipped · too large"); break;
+                case CANCELLED: text.append(ko ? "취소됨" : "Cancelled"); break;
+                case READY: text.append(ko ? "완료" : "Ready"); break;
+                case REDUCED: text.append(ko ? "축소 후 완료" : "Ready · reduced"); break;
+                default: text.append(ko ? "대기 중" : "Waiting");
+            }
+        }
+        return text.toString();
     }
 }

@@ -21,7 +21,11 @@ pub struct LoadedInput {
     pub working: Photo,
 }
 
-pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
+// Relax only the header probe. The renderer still enforces the original decode limits.
+const PROBE_DIM: u32 = 16_384;
+const PROBE_PIXELS: u64 = 64_000_000;
+
+fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> {
     if input.as_os_str().is_empty() {
         return Err(EngineError::new(
             ErrorCode::Input,
@@ -73,26 +77,45 @@ pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
 
     let format = sniff_jpeg_or_png(&bytes)?;
     if format == ImageFormat::Png {
-        prescan_png(&bytes)?;
+        prescan_png(&bytes, probe)?;
+    } else if probe && !bytes.windows(2).any(|pair| pair == [0xff, 0xd9]) {
+        // BitmapFactory may return a partial image on truncated JPEG streams.
+        return Err(EngineError::new(ErrorCode::Decode, "incomplete JPEG"));
     }
 
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIM_PX);
-    limits.max_image_height = Some(MAX_DIM_PX);
+    limits.max_image_width = Some(if probe { PROBE_DIM } else { MAX_DIM_PX });
+    limits.max_image_height = Some(if probe { PROBE_DIM } else { MAX_DIM_PX });
     limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
 
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
 
     let dec = reader.into_decoder().map_err(classify_image_error)?;
     let (w, h) = dec.dimensions();
-    validate_dimensions(w, h)?;
+    validate_dimensions(w, h, probe)?;
     if dec.color_type().has_alpha() {
         return Err(EngineError::new(
             ErrorCode::Input,
             "transparent images are not supported",
         ));
     }
+    Ok(dec)
+}
+
+/// Inspect metadata only. Do not allocate the oversized pixel buffer.
+pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
+    let mut dec = decoder(input, true)?;
+    let (width, height) = dec.dimensions();
+    let orientation = dec.orientation().map_err(classify_image_error)?.to_exif();
+    Ok(serde_json::json!({
+        "v": 1, "ok": true, "width": width, "height": height, "orientation": orientation,
+        "oversized": validate_dimensions(width, height, false).is_err(),
+    }).to_string())
+}
+
+pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
+    let dec = decoder(input, false)?;
     if dec.total_bytes() > MAX_DECODE_ALLOC_BYTES {
         return Err(EngineError::new(
             ErrorCode::Limit,
@@ -125,12 +148,19 @@ fn sniff_jpeg_or_png(bytes: &[u8]) -> Result<ImageFormat, EngineError> {
     ))
 }
 
-fn validate_dimensions(w: u32, h: u32) -> Result<(), EngineError> {
+fn validate_dimensions(w: u32, h: u32, probe: bool) -> Result<(), EngineError> {
     if w == 0 || h == 0 {
         return Err(EngineError::new(
             ErrorCode::Decode,
             "image has zero width or height",
         ));
+    }
+    if probe {
+        return if w > PROBE_DIM || h > PROBE_DIM || u64::from(w) * u64::from(h) > PROBE_PIXELS {
+            Err(EngineError::new(ErrorCode::Limit, "image exceeds safe sampling limits"))
+        } else {
+            Ok(())
+        };
     }
     if w > MAX_DIM_PX || h > MAX_DIM_PX {
         return Err(EngineError::new(
@@ -148,7 +178,7 @@ fn validate_dimensions(w: u32, h: u32) -> Result<(), EngineError> {
 }
 
 /// Inspect PNG chunks before any pixel buffer allocation to enforce dimensions, reject APNG, and reject alpha/tRNS.
-fn prescan_png(bytes: &[u8]) -> Result<(), EngineError> {
+fn prescan_png(bytes: &[u8], probe: bool) -> Result<(), EngineError> {
     let mut offset = 8usize;
     let mut saw_ihdr = false;
 
@@ -206,7 +236,7 @@ fn prescan_png(bytes: &[u8]) -> Result<(), EngineError> {
                 bytes[data_start + 7],
             ]);
             let color_type = bytes[data_start + 9];
-            validate_dimensions(w, h)?;
+            validate_dimensions(w, h, probe)?;
             match color_type {
                 0 | 2 | 3 => {}
                 4 | 6 => {
@@ -237,20 +267,15 @@ fn prescan_png(bytes: &[u8]) -> Result<(), EngineError> {
                         "transparent images are not supported",
                     ));
                 }
-                b"IEND" => break,
+                b"IEND" if len == 0 => return Ok(()),
+                b"IHDR" => return Err(EngineError::new(ErrorCode::Decode, "duplicate PNG header")),
                 _ => {}
             }
         }
         offset = next_offset;
     }
 
-    if !saw_ihdr {
-        return Err(EngineError::new(
-            ErrorCode::Decode,
-            "missing PNG IHDR chunk",
-        ));
-    }
-    Ok(())
+    Err(EngineError::new(ErrorCode::Decode, "incomplete PNG"))
 }
 
 fn classify_image_error(err: ImageError) -> EngineError {
@@ -264,5 +289,54 @@ fn classify_image_error(err: ImageError) -> EngineError {
             "unsupported image encoding features",
         ),
         _ => EngineError::new(ErrorCode::Decode, "failed to decode input image"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ExtendedColorType, ImageEncoder, codecs::{jpeg::JpegEncoder, png::PngEncoder}};
+
+    #[test]
+    fn sampling_limits_do_not_relax_render_limits() {
+        for (w, h) in [(3001, 2000), (8193, 12), (8000, 8000)] {
+            assert!(validate_dimensions(w, h, true).is_ok());
+            assert!(validate_dimensions(w, h, false).is_err());
+        }
+        for (w, h) in [(0, 12), (16385, 1), (8000, 8001), (u32::MAX, u32::MAX)] {
+            assert!(validate_dimensions(w, h, true).is_err());
+        }
+        assert!(validate_dimensions(3000, 2000, false).is_ok());
+    }
+
+    #[test]
+    fn probe_reads_exif_and_rejects_truncation_in_both_formats() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Little-endian TIFF, orientation 7 (transverse).
+        let exif = vec![
+            73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        for png in [false, true] {
+            let file = tmp.path().join(if png { "source.png" } else { "source.jpg" });
+            let mut bytes = Vec::new();
+            let pixels = vec![120; 100 * 50 * 3];
+            if png {
+                let mut encoder = PngEncoder::new(&mut bytes);
+                encoder.set_exif_metadata(exif.clone()).unwrap();
+                encoder.write_image(&pixels, 100, 50, ExtendedColorType::Rgb8).unwrap();
+            } else {
+                let mut encoder = JpegEncoder::new(&mut bytes);
+                encoder.set_exif_metadata(exif.clone()).unwrap();
+                encoder.write_image(&pixels, 100, 50, ExtendedColorType::Rgb8).unwrap();
+            }
+            fs::write(&file, &bytes).unwrap();
+            let header: serde_json::Value = serde_json::from_str(&inspect_input(&file).unwrap()).unwrap();
+            assert_eq!(header["orientation"], 7);
+            assert_eq!(header["width"], 100);
+            assert_eq!(header["height"], 50);
+            assert_eq!(header["oversized"], false);
+            fs::write(&file, &bytes[..bytes.len() - 2]).unwrap();
+            assert!(inspect_input(&file).is_err());
+        }
     }
 }

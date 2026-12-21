@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.view.MotionEvent;
 import android.view.View;
 
 /**
@@ -31,7 +32,9 @@ public final class PreviewView extends View {
     private final RectF patchRect = new RectF();
     private final RectF labelRect = new RectF();
 
-    private Bitmap bitmap;
+    private Bitmap bitmap, before;
+    private boolean comparing;
+    private final RectF sourceFrame = new RectF();
     private boolean showCenterPatchMarker;
     private ThemePalette palette = ThemePalette.SILVER;
     private final float density;
@@ -69,11 +72,41 @@ public final class PreviewView extends View {
         }
     }
 
-    public void setRenderedImage(Bitmap bitmap, boolean statisticalMode, String contentDescription) {
+    public void setRenderedImage(Bitmap bitmap, Bitmap original, boolean statisticalMode, String contentDescription) {
+        if (this.bitmap != bitmap || before != original) endComparison();
+        before = original;
         this.bitmap = bitmap;
         this.showCenterPatchMarker = statisticalMode && bitmap != null;
         setContentDescription(contentDescription);
         invalidate();
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (before == null || bitmap == null) return super.onTouchEvent(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                comparing = true;
+                invalidate();
+                break;
+            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                endComparison();
+                break;
+        }
+        return true;
+    }
+
+    void endComparison() {
+        comparing = false;
+        invalidate();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        endComparison();
+        super.onDetachedFromWindow();
     }
 
     @Override
@@ -107,9 +140,23 @@ public final class PreviewView extends View {
 
             srcRect.set(0, 0, bitmap.getWidth(), bitmap.getHeight());
             dstRect.set(left, top, left + drawW, top + drawH);
-            canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint);
+            if (comparing && before != null) {
+                sourceFrame.set(dstRect);
+                if (!showCenterPatchMarker) {
+                    // Keep the subpixel center and 1/36 framing even on a small sampled source.
+                    float zoom = drawW * FRAME_LONG_SIDE_MM / Math.max(before.getWidth(), before.getHeight());
+                    float dx = zoom * before.getWidth() / 2, dy = zoom * before.getHeight() / 2;
+                    sourceFrame.set(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
+                }
+                canvas.save();
+                canvas.clipRect(dstRect);
+                canvas.drawBitmap(before, null, sourceFrame, bitmapPaint);
+                canvas.restore();
+            } else {
+                canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint);
+            }
 
-            if (showCenterPatchMarker) {
+            if (showCenterPatchMarker && !comparing) {
                 drawCenterPatchReticle(canvas, dstRect);
             }
         }
