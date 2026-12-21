@@ -591,7 +591,7 @@ public final class RenderController {
                 writing = true;
                 try (OutputStream out = PhotoFiles.createEmpty(context.getContentResolver(), destination)) {
                     if (items.size() > 1) PhotoWorkflow.writeZip(items, request, out);
-                    else InputMedia.copyFileToStream(items.get(0).output, out);
+                    else items.get(0).copyTo(out);
                 }
                 synchronized (this) {
                     notice = NoticeKind.SAVED;

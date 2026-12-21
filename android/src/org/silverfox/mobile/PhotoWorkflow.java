@@ -7,6 +7,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.CRC32;
+import java.util.zip.CheckedOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -59,6 +60,13 @@ final class PhotoWorkflow {
 
         boolean available() {
             return checksum >= 0 && checksum == checksum(output, outputBytes);
+        }
+
+        void copyTo(OutputStream out) throws IOException {
+            // Detect eviction or truncation even during the copy. The caller owns out.
+            CRC32 copied = new CRC32();
+            InputMedia.copyFileToStream(output, new CheckedOutputStream(out, copied));
+            if (copied.getValue() != checksum) throw new IOException("Cached result changed during export");
         }
     }
 
@@ -167,11 +175,10 @@ final class PhotoWorkflow {
             for (int i = 0; i < items.size(); i++) {
                 Item item = items.get(i);
                 if (item.output == null) continue;
-                if (!item.available()) throw new IOException("Missing or incomplete JPEG");
                 String name = InputMedia.suggestedExportFilename(item.name, request.filmId,
                         WireModels.MODE_CRYSTAL.equals(request.mode));
                 zip.putNextEntry(new ZipEntry((i + 1) + "-" + name));
-                InputMedia.copyFileToStream(item.output, zip);
+                item.copyTo(zip);
                 zip.closeEntry();
             }
         }

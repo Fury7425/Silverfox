@@ -39,9 +39,10 @@ public final class InputMedia {
         if (files == null) return;
         for (File file : files) {
             String name = file.getName();
-            if (!((name.startsWith("render-") || name.startsWith("before-")) && name.endsWith(".jpg"))
-                    && !(name.startsWith("input-") && name.endsWith(".part"))
-                    && !(name.startsWith(".render-") && name.contains(".jpg.tmp."))) continue;
+            boolean scratch = ((name.startsWith("render-") || name.startsWith("before-")) && name.endsWith(".jpg"))
+                    || (name.startsWith("input-") && name.endsWith(".part"))
+                    || (name.startsWith(".render-") && name.contains(".jpg.tmp."));
+            if (!scratch) continue;
             long modified = file.lastModified();
             if (modified > 0 && modified < cutoff && file.isFile()) file.delete();
         }

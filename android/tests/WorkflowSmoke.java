@@ -285,6 +285,10 @@ public final class WorkflowSmoke {
         check(names.size() == 2, "only successes in ZIP");
         Files.write(run.snapshot().get(0).output.toPath(), new byte[]{1});
         check(!run.snapshot().get(0).available(), "detect cache truncation");
+        try {
+            run.snapshot().get(0).copyTo(new ByteArrayOutputStream());
+            throw new AssertionError("accepted truncated copy after preflight");
+        } catch (IOException expected) {}
         run.missing(PhotoWorkflow.unavailable(run.snapshot()));
         check(!run.exportable(retry) && run.successes() == 1, "eviction invalidates outstanding picker");
         check(run.exportable(run.generation), "other result survives eviction");
