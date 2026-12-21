@@ -1,5 +1,6 @@
-//! Bounded JPEG/PNG input validation, preallocation guards, core linear/ICC decode, and working resize.
+//! Bounded photo and sensor input validation, preallocation guards, core linear/ICC decode, and working resize.
 
+use crate::sensor;
 use crate::protocol::{EngineError, ErrorCode};
 use image::{ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use silverfox_core::Photo;
@@ -29,7 +30,7 @@ pub struct LoadedInput {
     pub working: Photo,
 }
 
-fn decoder(input: &Path) -> Result<impl ImageDecoder, EngineError> {
+fn read_input(input: &Path) -> Result<Vec<u8>, EngineError> {
     if input.as_os_str().is_empty() {
         return Err(EngineError::new(
             ErrorCode::Input,
@@ -46,39 +47,31 @@ fn decoder(input: &Path) -> Result<impl ImageDecoder, EngineError> {
             "input path is not a regular file",
         ));
     }
-    if silverfox_core::photo::is_raw_extension(input) {
-        return Err(EngineError::new(
-            ErrorCode::Input,
-            "RAW input files are not supported",
-        ));
-    }
     if meta.len() == 0 {
         return Err(EngineError::new(ErrorCode::Input, "input file is empty"));
     }
-    if meta.len() > MAX_ENCODED_BYTES {
-        return Err(EngineError::new(
-            ErrorCode::Limit,
-            "input file exceeds 64 MiB encoded size limit",
-        ));
-    }
-
-    let file = File::open(input)
+    let mut file = File::open(input)
         .map_err(|_| EngineError::new(ErrorCode::Input, "failed to open input file"))?;
-    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_ENCODED_BYTES as usize));
-    file.take(MAX_ENCODED_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let mut head = [0; 4];
+    let n = meta.len().min(4) as usize;
+    file.read_exact(&mut head[..n]).map_err(|_| EngineError::new(ErrorCode::Input, "failed to read input header"))?;
+    let raw = sensor::is_tiff(&head);
+    let cap = if raw { sensor::MAX_BYTES } else { MAX_ENCODED_BYTES };
+    let limit = || EngineError::new(ErrorCode::Limit, if raw {
+        "RAW exceeds 96 MiB encoded size limit"
+    } else {
+        "input file exceeds 64 MiB encoded size limit"
+    });
+    if meta.len() > cap { return Err(limit()); }
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+    bytes.extend_from_slice(&head[..n]);
+    file.take(cap + 1 - n as u64).read_to_end(&mut bytes)
         .map_err(|_| EngineError::new(ErrorCode::Input, "failed to read input file"))?;
+    if bytes.len() as u64 > cap { return Err(limit()); }
+    Ok(bytes)
+}
 
-    if bytes.is_empty() {
-        return Err(EngineError::new(ErrorCode::Input, "input file is empty"));
-    }
-    if bytes.len() as u64 > MAX_ENCODED_BYTES {
-        return Err(EngineError::new(
-            ErrorCode::Limit,
-            "input file exceeds 64 MiB encoded size limit",
-        ));
-    }
-
+fn decoder(bytes: Vec<u8>) -> Result<impl ImageDecoder, EngineError> {
     let format = sniff_jpeg_or_png(&bytes)?;
     if format == ImageFormat::Png {
         prescan_png(&bytes)?;
@@ -113,7 +106,15 @@ fn decoder(input: &Path) -> Result<impl ImageDecoder, EngineError> {
 /// Inspect metadata without decoding pixels. Keep the v1 oversized flag for
 /// older clients. Every accepted header is eligible for full export.
 pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
-    let mut dec = decoder(input)?;
+    let bytes = read_input(input)?;
+    if sensor::is_tiff(&bytes) {
+        let raw = sensor::inspect(&bytes)?;
+        return Ok(serde_json::json!({
+            "v": 1, "ok": true, "width": raw.width, "height": raw.height,
+            "orientation": raw.orientation, "sensor": raw.format, "oversized": false,
+        }).to_string());
+    }
+    let mut dec = decoder(bytes)?;
     let (width, height) = dec.dimensions();
     let orientation = dec.orientation().map_err(classify_image_error)?.to_exif();
     Ok(serde_json::json!({
@@ -122,11 +123,29 @@ pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
     }).to_string())
 }
 
-pub fn load_bounded_photo(input: &Path, full_resolution: bool) -> Result<LoadedInput, EngineError> {
-    let dec = decoder(input)?;
-    let source = Photo::from_decoder(dec).map_err(classify_image_error)?;
-    let (source_width, source_height) = (source.w, source.h);
-    let working = if full_resolution || source_width.max(source_height) <= WORKING_LONG_EDGE {
+pub fn load_bounded_photo(input: &Path, full_resolution: bool, smaller_raw: bool) -> Result<LoadedInput, EngineError> {
+    let bytes = read_input(input)?;
+    let (source, source_width, source_height) = if sensor::is_tiff(&bytes) {
+        let raw = sensor::inspect(&bytes)?;
+        let mut factor = if smaller_raw { 2 } else { 1 };
+        let edge = if full_resolution { 4096 } else { 2048 };
+        if smaller_raw || !full_resolution {
+            let sampled_edge = if full_resolution { raw.width.max(raw.height) } else { raw.raster_long_edge() };
+            while sampled_edge > edge * factor { factor *= 2; }
+        }
+        let photo = raw.decode(bytes, factor)?;
+        let (w, h) = if full_resolution { (photo.w, photo.h) }
+            else if raw.orientation >= 5 { (raw.height, raw.width) } else { (raw.width, raw.height) };
+        (photo, w, h)
+    } else {
+        if smaller_raw {
+            return Err(EngineError::new(ErrorCode::BadRequest, "smallerRaw requires a sensor input"));
+        }
+        let photo = Photo::from_decoder(decoder(bytes)?).map_err(classify_image_error)?;
+        let (w,h) = (photo.w, photo.h);
+        (photo,w,h)
+    };
+    let working = if full_resolution || source.w.max(source.h) <= WORKING_LONG_EDGE {
         source
     } else {
         source.resized(WORKING_LONG_EDGE)
@@ -202,7 +221,7 @@ fn sniff_jpeg_or_png(bytes: &[u8]) -> Result<ImageFormat, EngineError> {
     }
     Err(EngineError::new(
         ErrorCode::Input,
-        "unsupported input format: only JPEG and PNG are supported",
+        "expected JPEG, opaque PNG, supported DNG or Sony ARW",
     ))
 }
 
@@ -411,9 +430,9 @@ mod tests {
             assert!(bytes.len() < MAX_ENCODED_BYTES as usize);
             fs::write(&file, bytes).unwrap();
             if profile.len() > MAX_METADATA_BYTES {
-                assert_eq!(decoder(&file).err().unwrap().code, ErrorCode::Limit);
+                assert_eq!(decoder(read_input(&file).unwrap()).err().unwrap().code, ErrorCode::Limit);
             } else {
-                let mut dec = decoder(&file).unwrap();
+                let mut dec = decoder(read_input(&file).unwrap()).unwrap();
                 assert_eq!(dec.icc_profile().unwrap().unwrap(), profile);
             }
         }
@@ -471,7 +490,7 @@ mod tests {
         fs::write(&file, bytes).unwrap();
         // A bounded trailer exercises encoded-file handling without a large raster.
         fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
-        let loaded = load_bounded_photo(&file, true).unwrap();
+        let loaded = load_bounded_photo(&file, true, false).unwrap();
         assert_eq!((loaded.working.w, loaded.working.h), (16384, 2));
         assert_eq!(fs::metadata(&file).unwrap().len(), 20 * 1024 * 1024 + 1);
     }
@@ -491,7 +510,7 @@ mod tests {
         assert_eq!(header["width"], 6720);
         assert_eq!(header["height"], 4480);
         assert_eq!(header["oversized"], false);
-        assert_eq!(decoder(&file).unwrap().total_bytes(), 6720 * 4480 * 3);
+        assert_eq!(decoder(read_input(&file).unwrap()).unwrap().total_bytes(), 6720 * 4480 * 3);
     }
 
     #[test]

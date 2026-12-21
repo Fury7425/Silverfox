@@ -368,7 +368,7 @@ public final class WireModels {
         public final String film;
         public final int development;
         public final double ev;
-        public final double grain;
+        public final double grain, halation;
         public final String printId;
         public final int grade;
         public final int seed;
@@ -383,6 +383,12 @@ public final class WireModels {
                 int grade,
                 int seed
         ) {
+            this(mode, film, development, ev, grain, printId, grade, seed, 1.0);
+        }
+
+        RenderRequest(String mode, String film, int development, double ev, double grain,
+                      String printId, int grade, int seed, double halation) {
+            this.halation = clampFinite(halation, 0, 5, 1);
             if (!MODE_STATISTICAL.equals(mode) && !MODE_CRYSTAL.equals(mode)) {
                 throw new IllegalArgumentException("Invalid render mode: " + mode);
             }
@@ -411,7 +417,9 @@ public final class WireModels {
 
         public String toJson() { return toJson(false); }
 
-        String toJson(boolean fullResolution) {
+        String toJson(boolean fullResolution) { return toJson(fullResolution, false); }
+
+        String toJson(boolean fullResolution, boolean smallerRaw) {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("v", Integer.valueOf(WIRE_VERSION));
             m.put("mode", mode);
@@ -420,6 +428,8 @@ public final class WireModels {
             m.put("development", Integer.valueOf(development));
             m.put("ev", Double.valueOf(ev));
             m.put("grain", Double.valueOf(grain));
+            m.put("halation", MODE_CRYSTAL.equals(mode) ? 1.0 : halation);
+            if (smallerRaw) m.put("smallerRaw", true);
             m.put("print", printId);
             m.put("grade", Integer.valueOf(grade));
             m.put("seed", Integer.valueOf(seed));

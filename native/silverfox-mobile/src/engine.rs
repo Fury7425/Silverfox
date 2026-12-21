@@ -139,7 +139,7 @@ pub fn render_impl(
 
     let (frame, loaded_source_w, loaded_source_h, working_w, working_h, area_mm, crystal_count) =
         pool.install(|| -> Result<_, EngineError> {
-            let loaded = load_bounded_photo(input, req.full_resolution)?;
+            let loaded = load_bounded_photo(input, req.full_resolution, req.smaller_raw)?;
             let working_w = loaded.working.w;
             let working_h = loaded.working.h;
             let view = loaded.working.view();
@@ -151,6 +151,7 @@ pub fn render_impl(
                 recover: RECOVER_STOPS,
                 frame_mm: FRAME_MM,
                 grain: req.grain,
+                halation: if req.mode == RenderMode::Crystal { 1.0 } else { req.halation },
                 print: effective_print.clone(),
                 grade: req.grade,
                 seed: req.seed as u32,
@@ -337,4 +338,27 @@ fn write_atomic_sibling(output: &Path, bytes: &[u8]) -> Result<(), EngineError> 
         ));
     }
     Ok(())
+}
+
+// Unprocessed comparison only. This JPEG is never used as input to a render.
+pub fn sensor_preview(input: &Path, output: &Path) -> Result<String, EngineError> {
+    use silverfox_core::{bake::encode, render::Frame, spectra::{REC2020, SRGB, apply, inv, mul, rgb_to_xyz}};
+    validate_output_path(output)?;
+    if output.exists() && fs::canonicalize(input).ok() == fs::canonicalize(output).ok() {
+        return Err(EngineError::new(ErrorCode::Write, "output must differ from input"));
+    }
+    let _guard = RENDER_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    render_pool()?.install(|| {
+        let photo = load_bounded_photo(input, false, false)?.working;
+        if !photo.raw { return Err(EngineError::new(ErrorCode::Input, "expected sensor data")); }
+        let matrix = mul(&inv(&rgb_to_xyz(&SRGB)), &rgb_to_xyz(&REC2020));
+        let mut frame = Frame { w: photo.w, h: photo.h, rgb: photo.rgb };
+        for pixel in &mut frame.rgb {
+            *pixel = apply(&matrix, pixel.map(f64::from)).map(|x| encode(x.clamp(0.0,1.0)) as f32);
+        }
+        let bytes = export::jpeg(&frame, Space::Srgb, JPEG_QUALITY)
+            .map_err(|_| EngineError::new(ErrorCode::Write, "cannot encode sensor preview"))?;
+        write_atomic_sibling(output, &bytes)?;
+        Ok(serde_json::json!({"v":1,"ok":true,"width":frame.w,"height":frame.h}).to_string())
+    })
 }

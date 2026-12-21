@@ -81,6 +81,8 @@ public final class RenderController {
         final String sourceDisplayName;
         final RenderSettings settings;
         final RenderedOutput rendered;
+        final Bitmap stock, selected;
+        final boolean comparing, comparingBusy, previousPhoto;
         final long currentGeneration, remainingSeconds;
         final double fraction;
         final boolean canChoose, canSave, needsApply, batch, locked, complete, chooseSize;
@@ -100,6 +102,11 @@ public final class RenderController {
             inputFile = c.inputFile;
             sourceDisplayName = c.sourceDisplayName;
             rendered = c.displays.get(c.run);
+            previousPhoto = c.run == c.session.photo && rendered != null && c.previousPhoto;
+            stock = c.comparison.stock;
+            selected = c.comparison.selected;
+            comparing = c.comparison.open;
+            comparingBusy = c.comparison.loading;
             before = rendered == null ? c.before : rendered.before;
             settings = c.run.settings;
             request = c.run.request;
@@ -154,6 +161,9 @@ public final class RenderController {
     private PhotoPlan plan;
     private Bitmap before;
     private Future<?> task;
+    private final PhotoWorkflow.Comparison<Bitmap> comparison = new PhotoWorkflow.Comparison<>();
+    private Runnable delayedComparison;
+    private boolean previousPhoto;
     private boolean closed, posted;
     private long pendingSave;
     private ExportTarget readyPicker;
@@ -191,7 +201,65 @@ public final class RenderController {
         return error != null || busy != BusyState.IDLE ? error : failures.get(run);
     }
 
+    private void clearComparison() {
+        if (delayedComparison != null) main.removeCallbacks(delayedComparison);
+        delayedComparison = null;
+        comparison.clear();
+    }
+
+    synchronized void toggleComparison() {
+        if (comparison.open) clearComparison();
+        else scheduleComparison();
+        publish();
+    }
+
+    private void scheduleComparison() {
+        if (closed || busy != BusyState.IDLE || pendingSave != 0 || run != session.photo
+                || inputFile == null || plan == null || run.batch()) return;
+        clearComparison();
+        long id = comparison.begin();
+        RenderSettings settings = run.settings;
+        File source = inputFile;
+        PhotoPlan header = plan;
+        delayedComparison = () -> {
+            synchronized (this) {
+                if (!comparison.active(id)) return;
+                worker.execute(() -> compare(id, settings, source, header));
+            }
+        };
+        main.postDelayed(delayedComparison, 320);
+    }
+
+    private void compare(long id, RenderSettings settings, File source, PhotoPlan header) {
+        synchronized (this) { if (!comparison.active(id)) return; }
+        try {
+            Bitmap stock = comparisonFrame(settings.withHalation(1), source, header);
+            synchronized (this) { if (!comparison.active(id)) return; }
+            Bitmap selected = settings.halation == 1 ? stock : comparisonFrame(settings, source, header);
+            synchronized (this) {
+                if (comparison.finish(id, stock, selected)) publish();
+            }
+        } catch (Throwable failure) {
+            synchronized (this) {
+                if (comparison.finish(id, null, null)) publish();
+            }
+        }
+    }
+
+    private Bitmap comparisonFrame(RenderSettings settings, File source, PhotoPlan header)
+            throws IOException, WireModels.WireException {
+        File output = File.createTempFile("render-", ".jpg", dir);
+        try {
+            WireModels.RenderResult result = PhotoRender.render(assets.profilesDir.getPath(),
+                    source, output, settings, header, false, header.previewSample(), PhotoFiles::reduce, null);
+            return PhotoFiles.display(output, result);
+        } finally {
+            output.delete();
+        }
+    }
+
     private void begin(BusyState state) {
+        clearComparison();
         busy = state;
         error = null;
         failures.remove(run);
@@ -280,6 +348,7 @@ public final class RenderController {
         clean(session.all(), inputFile);
         inputFile = null;
         sourceDisplayName = null;
+        previousPhoto = false;
         displays.clear();
         failures.clear();
         before = null;
@@ -357,11 +426,17 @@ public final class RenderController {
             publish();
             return;
         }
+        boolean halationEdit = run == session.photo && !tabOnly
+                && run.settings.withHalation(next.halation).equals(next);
+        clearComparison();
         PhotoWorkflow active = session.active();
         for (PhotoWorkflow slot : new PhotoWorkflow[]{session.photo, session.patch}) {
             if (!slot.settings.sameRender(next.withMode(slot.settings.mode))) {
                 clean(slot.snapshot(), null);
-                displays.remove(slot);
+                // Keep the last explicit Develop visible while tuning the separate
+                // comparison. Its export is invalid until the next explicit Develop.
+                if (slot == session.photo) previousPhoto = halationEdit && displays.containsKey(slot);
+                if (slot != session.photo || !previousPhoto) displays.remove(slot);
                 failures.remove(slot);
             }
         }
@@ -376,6 +451,7 @@ public final class RenderController {
             if (task != null) task.cancel(true);
             begin(BusyState.IDLE);
         }
+        if (halationEdit) scheduleComparison();
         publish();
     }
 
@@ -391,6 +467,7 @@ public final class RenderController {
         if (closed || id != run.generation || !run.batch() || busy != BusyState.IDLE || pendingSave != 0) return;
         clean(session.all(), null);
         session.reset(sources.size());
+        previousPhoto = false;
         displays.clear();
         failures.clear();
         before = null;
@@ -489,6 +566,7 @@ public final class RenderController {
                 if (!preview) output = null;
                 cachedBefore = null;
                 if (after != null) {
+                    if (run == session.photo) previousPhoto = false;
                     displays.put(run, new RenderedOutput(after, original, result,
                             uri == null ? name : (index + 1) + ". " + name));
                 }
@@ -741,6 +819,7 @@ public final class RenderController {
 
     synchronized void shutdown() {
         closed = true;
+        clearComparison();
         listener = null;
         if (task != null) task.cancel(true);
         clean(session.all(), inputFile);

@@ -7,7 +7,7 @@ final class RenderSettings {
     public final String filmId;
     public final int development;
     public final double ev;
-    public final double grain;
+    public final double grain, halation;
     public final String printId;
     public final int grade;
     public final int seed;
@@ -22,6 +22,12 @@ final class RenderSettings {
             int grade,
             int seed
     ) {
+        this(mode, filmId, development, ev, grain, printId, grade, seed, 1.0);
+    }
+
+    RenderSettings(String mode, String filmId, int development, double ev, double grain,
+                   String printId, int grade, int seed, double halation) {
+        this.halation = clamp(halation, 0, 5, 1);
         this.mode = WireModels.MODE_CRYSTAL.equals(mode)
                 ? WireModels.MODE_CRYSTAL
                 : WireModels.MODE_STATISTICAL;
@@ -48,19 +54,23 @@ final class RenderSettings {
     }
 
     RenderSettings withMode(String tab) {
-        return new RenderSettings(tab, filmId, development, ev, grain, printId, grade, seed);
+        return new RenderSettings(tab, filmId, development, ev, grain, printId, grade, seed, halation);
+    }
+
+    RenderSettings withHalation(double value) {
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, seed, value);
     }
 
     RenderSettings newSample() {
         int next = seed == Integer.MAX_VALUE || seed == -1 ? 1 : seed + 1;
-        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, next);
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, next, halation);
     }
 
-    // Statistical grain amplitude has no effect on the physical crystal simulation.
+    // Photo grain and halation have no effect on the physical crystal simulation.
     boolean sameRender(RenderSettings other) {
         if (!WireModels.MODE_CRYSTAL.equals(mode)) return equals(other);
         return other != null && equals(new RenderSettings(other.mode, other.filmId, other.development,
-                other.ev, grain, other.printId, other.grade, other.seed));
+                other.ev, grain, other.printId, other.grade, other.seed, halation));
     }
 
     public RenderSettings normalizeForCatalog(WireModels.Catalog catalog) {
@@ -80,11 +90,11 @@ final class RenderSettings {
                 resolvedGrade = grade;
             }
         }
-        return new RenderSettings(mode, film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed);
+        return new RenderSettings(mode, film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed, halation);
     }
 
     public WireModels.RenderRequest toWireRequest() {
-        return new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed);
+        return new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed, halation);
     }
 
     private static double clamp(double v, double lo, double hi, double def) {
@@ -112,6 +122,7 @@ final class RenderSettings {
         return development == other.development
                 && Double.compare(ev, other.ev) == 0
                 && Double.compare(grain, other.grain) == 0
+                && Double.compare(halation, other.halation) == 0
                 && grade == other.grade
                 && seed == other.seed
                 && Objects.equals(mode, other.mode)
@@ -127,6 +138,7 @@ final class RenderSettings {
                 Integer.valueOf(development),
                 Double.valueOf(ev),
                 Double.valueOf(grain),
+                Double.valueOf(halation),
                 printId,
                 Integer.valueOf(grade),
                 Integer.valueOf(seed)

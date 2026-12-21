@@ -14,13 +14,14 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Validates and copies user-selected JPEG/PNG images into an app-private cache directory
- * with a strict 64 MiB stream cap and explicit RAW/DNG rejection.
+ * Streams a magic-identified candidate under the matching byte cap. Native inspection
+ * must validate the actual container before use.
  *
  * <p>Pure Java 8 so both Android SAF and the host Swing fallback share identical validation.
  */
 public final class InputMedia {
     public static final long MAX_INPUT_BYTES = 64L * 1024L * 1024L;
+    public static final long MAX_RAW_BYTES = 96L * 1024L * 1024L;
     private static final int BUFFER_SIZE = 32 * 1024;
 
     private static final String[] RAW_EXTENSIONS = new String[]{
@@ -159,10 +160,6 @@ public final class InputMedia {
         return false;
     }
 
-    /**
-     * Streams an input photo into {@code cacheWorkDir} under a strict 64 MiB cap,
-     * rejecting RAW/DNG and any non-JPEG/PNG content by magic bytes.
-     */
     public static StagedInput stageToPrivateCache(
             InputStream in,
             File cacheWorkDir,
@@ -176,9 +173,6 @@ public final class InputMedia {
         // Provider sizes may be unknown, stale or forged. Count the actual stream instead.
         if (displayName != null && displayName.length() > 160) {
             displayName = displayName.substring(0, 120) + displayName.substring(displayName.length() - 40);
-        }
-        if (looksLikeRawHint(displayName, mimeType)) {
-            throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "RAW/DNG files are not supported");
         }
         if (!cacheWorkDir.isDirectory() && !cacheWorkDir.mkdirs()) {
             throw new MediaException(ErrorKind.IO_ERROR, "Could not create private cache directory");
@@ -204,12 +198,15 @@ public final class InputMedia {
             ext = "jpg";
         } else if (isPngMagic(header, headRead)) {
             ext = "png";
-        } else if (isRawOrTiffMagic(header, headRead)) {
-            throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "RAW/DNG/TIFF header detected");
+        } else if (headRead >= 4 && header[0] == 'I' && header[1] == 'I' && header[2] == 42 && header[3] == 0) {
+            ext = "raw";
+        } else if (isRawOrTiffMagic(header, headRead) || looksLikeRawHint(displayName, mimeType)) {
+            throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "Unsupported RAW or TIFF variant");
         } else {
-            throw new MediaException(ErrorKind.FORMAT_NOT_SUPPORTED, "File is neither JPEG nor PNG");
+            throw new MediaException(ErrorKind.FORMAT_NOT_SUPPORTED, "Unsupported image format");
         }
 
+        long cap = "raw".equals(ext) ? MAX_RAW_BYTES : MAX_INPUT_BYTES;
         String token = UUID.randomUUID().toString().replace("-", "");
         File partFile = new File(cacheWorkDir, "input-" + token + "." + ext + ".part");
         File finalFile = new File(cacheWorkDir, "input-" + token + "." + ext);
@@ -225,8 +222,8 @@ public final class InputMedia {
                     if (n == 0) throw new IOException("Empty stream read");
                     if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
                     total += n;
-                    if (total > MAX_INPUT_BYTES) {
-                        throw new MediaException(ErrorKind.TOO_LARGE, "File stream exceeded 64 MiB cap");
+                    if (total > cap) {
+                        throw new MediaException(ErrorKind.TOO_LARGE, "Stream exceeds " + (cap >> 20) + " MiB");
                     }
                     out.write(buf, 0, n);
                 }

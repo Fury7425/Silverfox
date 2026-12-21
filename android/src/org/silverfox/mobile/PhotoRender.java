@@ -23,16 +23,19 @@ final class PhotoRender {
             throw new IOException("Output must differ from original");
         File source = original;
         try {
-            if (factor > 1) source = sampler.reduce(original, plan, factor);
-            PhotoPlan actual = factor == 1 ? plan : new PhotoPlan(Native.inspectInput(source.getPath()));
-            if ((factor > 1 && actual.orientation != 1)
-                    || !plan.validSample(factor, actual.orientedWidth(), actual.orientedHeight()))
+            boolean reduceBitmap = factor > 1 && plan.sensor == null;
+            boolean smallerRaw = photo && factor > 1 && plan.sensor != null;
+            if (reduceBitmap) source = sampler.reduce(original, plan, factor);
+            PhotoPlan actual = !reduceBitmap ? plan : new PhotoPlan(Native.inspectInput(source.getPath()));
+            if (reduceBitmap && (actual.orientation != 1 || actual.sensor != null
+                    || !plan.validSample(factor, actual.orientedWidth(), actual.orientedHeight())))
                 throw new IOException("Invalid source sample");
             String raw = Native.renderWithProgress(profiles, source.getPath(), output.getPath(),
-                    settings.toWireRequest().toJson(photo), progress);
+                    settings.toWireRequest().toJson(photo, smallerRaw), progress);
             WireModels.RenderResult result = WireModels.RenderResult.parseResponse(raw);
             if (!settings.mode.equals(result.mode) || !settings.filmId.equals(result.film)
-                    || result.sourceWidth != actual.orientedWidth() || result.sourceHeight != actual.orientedHeight()
+                    || (smallerRaw ? !plan.validSample(factor, result.sourceWidth, result.sourceHeight)
+                        : result.sourceWidth != actual.orientedWidth() || result.sourceHeight != actual.orientedHeight())
                     || (!photo && !patch && Math.max(result.width, result.height) > 1024)
                     || (photo && (result.width != result.sourceWidth || result.height != result.sourceHeight
                         || result.workingWidth != result.width || result.workingHeight != result.height))

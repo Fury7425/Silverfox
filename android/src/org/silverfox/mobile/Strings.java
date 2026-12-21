@@ -249,7 +249,7 @@ public final class Strings {
             "Retry",
             "Close",
             "Your photo, on film",
-            "Choose one or more JPEG or PNG photos (up to 64 MiB each), then set the film.",
+            "JPEG or opaque PNG up to 64 MiB / 64 MP. Uncompressed Bayer DNG or compressed Sony A7 III ARW up to 96 MiB / 32 MP. Some variants are unsupported.",
             "No photo",
             "Verifying film data…",
             "Reading photo…",
@@ -289,9 +289,9 @@ public final class Strings {
             new String[]{"All", "Colour", "Cinema", "Slide", "B&W"},
             "measured",
             "estimated",
-            "RAW and DNG files are not supported on mobile. Please choose a JPEG or PNG photo.",
-            "Only JPEG and PNG photos are supported.",
-            "This photo exceeds the 64 MiB limit.",
+            "Unsupported RAW or TIFF. Try uncompressed Bayer DNG or compressed Sony A7 III ARW.",
+            "Choose JPEG, opaque PNG, supported DNG or Sony ARW.",
+            "File too large. JPEG and PNG allow 64 MiB each, RAW allows 96 MiB.",
             "This file could not be opened.",
             "No system file picker is available on this device.",
             "Film profiles could not be verified or loaded.",
@@ -321,7 +321,7 @@ public final class Strings {
             "다시 시도",
             "닫기",
             "내 사진을 필름으로",
-            "JPEG 또는 PNG 사진을 한 장 이상 선택한 뒤(각 64 MiB 이하) 필름을 설정하세요.",
+            "JPEG 및 불투명 PNG는 64 MiB / 64 MP까지, 비압축 베이어 DNG 및 압축 Sony A7 III ARW는 96 MiB / 32 MP까지 지원합니다. 일부 형식은 제외됩니다.",
             "사진 없음",
             "필름 데이터 확인 중…",
             "사진 읽는 중…",
@@ -361,9 +361,9 @@ public final class Strings {
             new String[]{"전체", "컬러", "시네마", "슬라이드", "흑백"},
             "측정값",
             "추정",
-            "모바일에서는 RAW 및 DNG 파일을 지원하지 않습니다. JPEG 또는 PNG 사진을 선택하세요.",
-            "JPEG 및 PNG 사진만 지원합니다.",
-            "이 사진은 64 MiB 제한을 초과합니다.",
+            "지원하지 않는 RAW 또는 TIFF입니다. 비압축 베이어 DNG 또는 압축 Sony A7 III ARW를 선택하세요.",
+            "JPEG, 불투명 PNG, 지원되는 DNG 또는 Sony ARW를 선택하세요.",
+            "용량 초과입니다. JPEG와 PNG는 64 MiB, RAW는 96 MiB까지 지원합니다.",
             "이 파일을 열 수 없습니다.",
             "이 기기에서 시스템 파일 선택기를 열 수 없습니다.",
             "필름 프로필을 검증하거나 불러올 수 없습니다.",
@@ -528,6 +528,27 @@ public final class Strings {
         if (export != null) size += (ko ? " · 준비됨 " : " · Prepared ") + export.width + "×" + export.height;
         return size + (ko ? " · 미리보기 " : " · Preview ");
     }
+    String photoFormats() { return "JPEG · PNG · DNG · Sony ARW"; }
+    String allFiles() { return ko ? "모든 파일 (RAW가 보이지 않을 때)" : "All files (if RAW is missing)"; }
+    String sensorPreview(String format) { return format + (ko ? " 센서 미리보기" : " sensor preview"); }
+    String halation() { return ko ? "할레이션" : "Halation"; }
+    String resetHalation() { return ko ? "1배로 재설정" : "Reset to 1×"; }
+    String halationHelp(boolean patch) {
+        if (patch) return ko ? "결정 패치는 항상 필름 기본값을 사용합니다." : "Crystal patches always use the stock setting.";
+        return ko ? "0배는 끄기, 1배는 필름 기본값입니다. 최대 5배까지 조절할 수 있으며 밝은 부분의 번짐은 필름과 장면에 따라 다릅니다."
+                : "0× off · 1× stock · up to 5×. Glow around bright areas varies with the film and scene.";
+    }
+    String comparisonAction(boolean open) {
+        if (open) return ko ? "할레이션 미리보기 닫기" : "Close halation preview";
+        return ko ? "할레이션 미리보기" : "Halation preview";
+    }
+    String comparisonLabel(String value, boolean loading, boolean failed) {
+        if (loading) return ko ? "할레이션 비교 준비 중…" : "Preparing halation preview…";
+        if (failed) return ko ? "비교할 수 없습니다. 닫은 뒤 다시 시도하세요." : "Comparison unavailable. Close and retry.";
+        return value + (ko ? " 미리보기 · 길게 누르면 기본값(1배)으로 표시됩니다." : " preview · Hold for 1× stock. Pinch to zoom.");
+    }
+    String previousDevelop() { return ko ? "이전 현상 결과입니다. 변경 사항을 저장하려면 다시 현상하세요."
+            : "Previous Develop. Develop again to save your changes."; }
     String original() { return ko ? "원본 미리보기" : "Original preview"; }
     String holdBefore() { return ko ? "길게 눌러 비교하고 두 손가락으로 확대하세요." : "Hold to compare. Pinch to zoom."; }
     String applied() { return ko ? " 보관됨" : " Kept."; }

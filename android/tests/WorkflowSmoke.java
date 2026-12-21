@@ -386,7 +386,7 @@ public final class WorkflowSmoke {
 
     // Exercise the production render and cache path. Only the Android-specific
     // sampled decoder is replaced here, by an ImageIO source subsampling read.
-    private static File subsample(File original, PhotoPlan plan, int factor) throws IOException {
+    static File subsample(File original, PhotoPlan plan, int factor) throws IOException {
         File copy = File.createTempFile("sample-", ".png", original.getParentFile());
         try (javax.imageio.stream.ImageInputStream stream = ImageIO.createImageInputStream(original)) {
             javax.imageio.ImageReader reader = ImageIO.getImageReaders(stream).next();

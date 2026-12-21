@@ -171,3 +171,21 @@ pub extern "system" fn Java_org_silverfox_mobile_Native_inspectInput<'local>(
         .resolve::<ThrowRuntimeExAndDefault>()
         .into_raw()
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_silverfox_mobile_Native_sensorPreview<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    input: JString<'local>,
+    output: JString<'local>,
+) -> jstring {
+    unowned_env.with_env(|env| -> jni::errors::Result<_> {
+        let json = catch_unwind(AssertUnwindSafe(|| {
+            let input = read_jstring(env, &input, "input", true)?;
+            let output = read_jstring(env, &output, "output", true)?;
+            crate::engine::sensor_preview(Path::new(&input), Path::new(&output)).map_err(|e| e.to_json())
+        })).unwrap_or_else(|_| Err(error_json(ErrorCode::Internal, "internal native error")))
+            .unwrap_or_else(|e| e);
+        env.new_string(json)
+    }).resolve::<ThrowRuntimeExAndDefault>().into_raw()
+}

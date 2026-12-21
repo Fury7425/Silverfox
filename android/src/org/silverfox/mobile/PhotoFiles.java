@@ -75,6 +75,26 @@ final class PhotoFiles {
     static Bitmap decode(File file, PhotoPlan plan, int sample) throws IOException {
         if (sample <= 0 || !plan.validSample(sample, (plan.orientedWidth() + sample - 1) / sample,
                 (plan.orientedHeight() + sample - 1) / sample)) throw new IOException("Unsafe sample");
+        // Android's TIFF support may decode an embedded JPEG. Only open the
+        // independent, oriented sensor preview produced by our native decoder.
+        if (plan.sensor != null) {
+            if (sample != plan.beforeSample()) throw new IOException("Unexpected RAW display sample");
+            File preview = File.createTempFile("before-", ".jpg", file.getParentFile());
+            try {
+                java.util.Map<String, Object> info = WireModels.parseEnvelope(
+                        Native.sensorPreview(file.getPath(), preview.getPath()));
+                int w = Json.reqInt(info, "width"), h = Json.reqInt(info, "height");
+                if (!PhotoPlan.fits(w, h) || Math.max(w, h) > 1024) throw new IOException("Unsafe RAW preview");
+                Bitmap result = BitmapFactory.decodeFile(preview.getPath());
+                if (result == null || result.getWidth() != w || result.getHeight() != h)
+                    throw new IOException("Invalid RAW preview");
+                return result;
+            } catch (WireModels.WireException e) {
+                throw new IOException(e.getMessage(), e);
+            } finally {
+                preview.delete();
+            }
+        }
         String path = file.getAbsolutePath();
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds = true;

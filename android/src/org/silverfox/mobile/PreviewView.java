@@ -40,7 +40,7 @@ public final class PreviewView extends View {
     private float tapX, tapY;
     private final Runnable compare = this::startComparison;
     private final RectF sourceFrame = new RectF();
-    private boolean showCenterPatchMarker;
+    private boolean showCenterPatchMarker, fullComparison;
     private ThemePalette palette = ThemePalette.SILVER;
     private final float density;
 
@@ -87,9 +87,15 @@ public final class PreviewView extends View {
         }
         before = original;
         this.bitmap = bitmap;
+        fullComparison = statisticalMode;
         this.showCenterPatchMarker = statisticalMode && bitmap != null;
         setContentDescription(contentDescription);
         invalidate();
+    }
+
+    void setHalationImages(Bitmap selected, Bitmap stock, String description) {
+        setRenderedImage(selected, stock, false, description);
+        fullComparison = true;
     }
 
     private void startComparison() {
@@ -214,7 +220,7 @@ public final class PreviewView extends View {
             dstRect.set(left, top, left + drawW, top + drawH);
             if (gesture.comparing && before != null) {
                 sourceFrame.set(dstRect);
-                if (!showCenterPatchMarker) {
+                if (!fullComparison) {
                     // Keep the subpixel center and 1/36 framing even on a small sampled source.
                     float zoom = drawW * FRAME_LONG_SIDE_MM / Math.max(before.getWidth(), before.getHeight());
                     float dx = zoom * before.getWidth() / 2, dy = zoom * before.getHeight() / 2;

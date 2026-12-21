@@ -17,6 +17,7 @@ public final class Native {
     public static native String catalog(String profilesDir);
 
     public static native String inspectInput(String inputPath);
+    public static native String sensorPreview(String inputPath, String outputPath);
 
     /** Called serially from native pool threads during the crystal dye computation. */
     public interface Progress {

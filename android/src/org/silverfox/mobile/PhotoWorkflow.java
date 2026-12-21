@@ -53,6 +53,35 @@ final class PhotoWorkflow {
         PhotoWorkflow active() { return photo.running ? photo : patch.running ? patch : null; }
     }
 
+    /** Owns only the two sampled comparison frames, never a Developed item. */
+    static final class Comparison<T> {
+        private long generation;
+        boolean open, loading;
+        T stock, selected;
+
+        void clear() {
+            generation++;
+            open = loading = false;
+            stock = selected = null;
+        }
+
+        long begin() {
+            clear();
+            open = loading = true;
+            return generation;
+        }
+
+        boolean active(long id) { return loading && id == generation; }
+
+        boolean finish(long id, T baseline, T choice) {
+            if (!active(id)) return false;
+            stock = baseline;
+            selected = choice;
+            loading = false;
+            return true;
+        }
+    }
+
     static final class Item {
         final String name;
         final Status status;

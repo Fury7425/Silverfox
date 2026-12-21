@@ -730,10 +730,10 @@ fn bounded_input_rejects_transparency_animation_raw_limits_and_corrupt_files() {
     fs::write(&apng_path, apng).unwrap();
     assert_error_code(render(&real_profiles_dir(), &apng_path, &out, &req), "INPUT");
 
-    // RAW extension rejected even if bytes look like JPEG.
+    // A misleading extension cannot change the decoder.
     let raw_path = tmp.path().join("camera.dng");
     fs::write(&raw_path, encode_jpeg(&synthetic_rgb(32, 32), 90)).unwrap();
-    assert_error_code(render(&real_profiles_dir(), &raw_path, &out, &req), "INPUT");
+    render(&real_profiles_dir(), &raw_path, &out, &req).expect("JPEG with incorrect extension");
 
     // Unsupported TIFF bytes.
     let tif_path = tmp.path().join("photo.tif");

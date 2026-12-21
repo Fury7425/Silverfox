@@ -4,6 +4,7 @@ mod engine;
 mod input;
 mod jni_bridge;
 mod profiles;
+mod sensor;
 pub mod protocol;
 
 pub use jni_bridge::{
@@ -29,7 +30,7 @@ pub fn catalog(profiles: &Path) -> Result<String, String> {
     }
 }
 
-/// Render an input JPEG/PNG photo through Silverfox according to `request_json` and write sRGB JPEG95 to `output`.
+/// Render an photo or sensor mosaic through Silverfox according to `request_json` and write sRGB JPEG95 to `output`.
 ///
 /// Returns `Ok(json)` with `"ok": true` on success, or `Err(json)` with `"ok": false` and a
 /// sanitized error code/message on failure.

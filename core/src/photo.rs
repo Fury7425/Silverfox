@@ -243,10 +243,22 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
     let wanted = RawDecodeParams::default();
     let raw = decoder.raw_image(&src, &wanted, false).map_err(text)?;
     let meta = decoder.raw_metadata(&src, &wanted).map_err(text)?;
+    let turn = meta.exif.orientation.map_or(raw.orientation, rawler::Orientation::from_u16);
+    develop_sensor(raw, turn, 1)
+}
+
+/// Develop a decoded sensor with the same daylight transform at every scale.
+/// For sampled Bayer output, bin mosaic values before allocating any RGB planes.
+#[cfg(feature = "raw")]
+pub fn develop_sensor(raw: rawler::RawImage, turn: rawler::Orientation, sample: usize) -> Result<Photo, String> {
     // Stop before rawler's own colour steps: white balance must be fixed daylight, never the camera's choice.
     // ponytail: demosaic is rawler's PPG (bilinear on X-Trans). Write a better one if fine detail disappoints.
     let steps = [ProcessingStep::Rescale, ProcessingStep::Demosaic, ProcessingStep::FujiRotate, ProcessingStep::CropActiveArea, ProcessingStep::CropDefault];
-    let pixels = RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(text)?;
+    let pixels = if sample == 1 {
+        RawDevelop::new_with(&steps).develop_intermediate(&raw).map_err(|e| e.to_string())?
+    } else {
+        Intermediate::ThreeColor(bin_bayer(&raw, sample)?)
+    };
 
     let gain = MID / RAW_MID;
     let (w, h, rgb, light, channels) = match pixels {
@@ -263,7 +275,15 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
             // Fixed daylight balance, relative to green.
             let wb: V3 = std::array::from_fn(|i| day[1] / day[i]);
             let balanced: M3 = std::array::from_fn(|i| std::array::from_fn(|j| cam[i][j] / day[i]));
-            let m = mul(&inv(scene_to_xyz55()), &inv(&balanced));
+            let inverse = inv(&balanced);
+            // Reject invalid camera calibration before using it to produce pixels.
+            let norm = |a: &M3| {
+                a.iter().map(|row| row.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0_f64, f64::max)
+            };
+            if !inverse.iter().flatten().all(|v| v.is_finite()) || norm(&balanced) * norm(&inverse) > 1.0e6 {
+                return Err("unusable colour matrix for this camera".into());
+            }
+            let m = mul(&inv(scene_to_xyz55()), &inverse);
             let shot = raw.wb_coeffs;
             let light = if shot[..3].iter().all(|v| v.is_finite() && *v > 0.0) {
                 let l = apply(&m, std::array::from_fn(|i| wb[i] / shot[i] as f64));
@@ -280,9 +300,45 @@ fn load_raw(path: &Path) -> Result<Photo, String> {
             (p.width, p.height, rgb, light, single(&channels))
         }
     };
-    let turn = meta.exif.orientation.map_or(raw.orientation, rawler::Orientation::from_u16);
     let photo = Photo { clip: gain as f32, channels, light, raw: true, ..Photo::new(w, h, rgb) };
     Ok(photo.oriented(turn.to_flips()))
+}
+
+#[cfg(feature = "raw")]
+fn bin_bayer(raw: &rawler::RawImage, sample: usize) -> Result<rawler::pixarray::RgbF32, String> {
+    let rawler::rawimage::RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return Err("expected Bayer sensor".into());
+    };
+    let [left, top, right, bottom] = raw.crop_area.or(raw.active_area).map_or([0, 0, raw.width, raw.height], |r| r.as_ltrb());
+    if !sample.is_power_of_two() || sample < 2 || config.cfa.width != 2 || config.cfa.height != 2
+        || right > raw.width || bottom > raw.height || left + 2 > right || top + 2 > bottom {
+        return Err("unsupported sensor sample".into());
+    }
+    let (w, h) = ((right - left).div_ceil(sample), (bottom - top).div_ceil(sample));
+    let black = raw.blacklevel.as_bayer_array();
+    let white = raw.whitelevel.as_bayer_array();
+    let data = raw.pixels_u16();
+    let mut rgb = vec![[0.0; 3]; w * h];
+    rgb.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        // Include a complete Bayer cell even at an odd trailing edge.
+        let y0 = (top + y * sample).min(bottom - 2);
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let x0 = (left + x * sample).min(right - 2);
+            let mut counts = [0u32; 3];
+            for sy in y0..bottom.min(y0 + sample) {
+                for sx in x0..right.min(x0 + sample) {
+                    let i = (sy % 2) * 2 + sx % 2;
+                    let channel = config.cfa.color_at(sy, sx);
+                    pixel[channel] += (data[sy * raw.width + sx] as f32 - black[i]).max(0.0) / (white[i] - black[i]);
+                    counts[channel] += 1;
+                }
+            }
+            for c in 0..3 {
+                pixel[c] /= counts[c] as f32;
+            }
+        }
+    });
+    Ok(rawler::pixarray::RgbF32::new_with(rgb, w, h))
 }
 
 /// White-balance a sensor pixel. A clipped channel is estimated from the others; where all are clipped the result is neutral.

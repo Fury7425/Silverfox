@@ -4,10 +4,14 @@ import java.util.Map;
 
 /** Header-only decisions shared by the Android decoder and synthetic host tests. */
 final class PhotoPlan {
+    final String sensor;
     final int width, height, orientation;
 
     PhotoPlan(String header) throws WireModels.WireException {
         Map<String, Object> fields = WireModels.parseEnvelope(header);
+        sensor = fields.containsKey("sensor") ? Json.reqString(fields, "sensor") : null;
+        if (sensor != null && !"DNG".equals(sensor) && !"ARW".equals(sensor))
+            throw new WireModels.WireException("bad_header", "Unknown sensor type");
         width = Json.reqInt(fields, "width");
         height = Json.reqInt(fields, "height");
         orientation = Json.reqInt(fields, "orientation");
@@ -44,7 +48,7 @@ final class PhotoPlan {
     // BitmapFactory can round odd sampled axes either way. Exact on the
     // original path, an upper bound only when rounding is actually possible.
     String dimensions(int n) {
-        String bound = width % n == 0 && height % n == 0 ? "" : "≤ ";
+        String bound = sensor != null || width % n == 0 && height % n == 0 ? "" : "≤ ";
         return bound + ((orientedWidth() + n - 1) / n) + " × " + ((orientedHeight() + n - 1) / n);
     }
 

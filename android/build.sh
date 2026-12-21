@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ANDROID_DIR="$SCRIPT_DIR"
 BUILD_DIR="$ANDROID_DIR/build"
-OUT_APK="$BUILD_DIR/Silverfox-debug.apk"
+OUT_APK="$ANDROID_DIR/out/Silverfox-debug.apk"
 
 REQUIRED_JDK_MAJOR="17"
 BUILD_TOOLS_VERSION="35.0.0"
@@ -48,7 +48,7 @@ find_jdk17() {
     for dir in "${candidates[@]}"; do
         if [[ -x "$dir/bin/javac" && -x "$dir/bin/keytool" ]]; then
             local ver
-            ver="$("$dir/bin/javac" -version 2>&1 | awk '{print $2}')"
+            ver="$("$dir/bin/javac" -version 2>&1 | awk '$1 == "javac" {print $2}')"
             if [[ "$ver" == "${REQUIRED_JDK_MAJOR}."* || "$ver" == "$REQUIRED_JDK_MAJOR" ]]; then
                 echo "$dir"
                 return 0
@@ -58,7 +58,7 @@ find_jdk17() {
 
     if command -v javac >/dev/null 2>&1; then
         local ver
-        ver="$(javac -version 2>&1 | awk '{print $2}')"
+        ver="$(javac -version 2>&1 | awk '$1 == "javac" {print $2}')"
         if [[ "$ver" == "${REQUIRED_JDK_MAJOR}."* || "$ver" == "$REQUIRED_JDK_MAJOR" ]]; then
             local javac_real
             javac_real="$(readlink -f "$(command -v javac)")"
@@ -140,7 +140,7 @@ for candidate in "$NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
 done
 [[ -n "$READELF" ]] || die "NDK llvm-readelf is required to verify the native library."
 DYNSYMS="$(LC_ALL=C "$READELF" --wide --dyn-syms "$SO_PATH")"
-for entry in catalog render renderWithProgress inspectInput; do
+for entry in catalog render renderWithProgress inspectInput sensorPreview; do
     awk -v sym="Java_org_silverfox_mobile_Native_$entry" \
         '$4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" && $8 == sym { found=1 } END { exit !found }' \
         <<<"$DYNSYMS" || die "The native library must define Java_org_silverfox_mobile_Native_$entry."
@@ -261,6 +261,7 @@ cp "$SO_PATH" "$BUILD_DIR/apk-overlay/lib/arm64-v8a/libsilverfox_mobile.so"
 "$ZIPALIGN" -c -P 16 4 "$BUILD_DIR/aligned.apk"
 
 # ---- 10. Signing keystore OUTSIDE tracked repository + apksigner ----
+mkdir -p "$ANDROID_DIR/out"
 KEYSTORE="${SILVERFOX_KEYSTORE:-${XDG_DATA_HOME:-$HOME/.local/share}/silverfox-android/debug.keystore}"
 KEY_ALIAS="${SILVERFOX_KEY_ALIAS:-silverfox-debug}"
 export KS_PASS="${SILVERFOX_KS_PASS:-android}"

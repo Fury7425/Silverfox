@@ -1,13 +1,13 @@
 # Silverfox Android
 
-Offline-only Android application for Silverfox built directly with the Android SDK and plain Java framework APIs (no Gradle, no AndroidX, no third-party dependencies).
+Offline-only Android application for Silverfox built directly with the Android SDK and plain Java framework APIs (no Gradle or AndroidX, with a Rust engine including rawler 0.8.0).
 
 ## Architecture
 
 - **Manifest & Resources**: `AndroidManifest.xml` (no network, camera, or storage permissions; `minSdk 26`, `targetSdk 35`, `extractNativeLibs="false"`) and `res/` (vector adaptive launcher icons, Silver/Dark palette colors, `values` + `values-ko`).
-- **JNI Contract**: `src/org/silverfox/mobile/Native.java` (`final class Native`, loads `silverfox_mobile`, exposes `catalog`, `inspectInput`, `render` and `renderWithProgress` with wire protocol `v=1` JSON).
+- **JNI Contract**: `src/org/silverfox/mobile/Native.java` (`final class Native`, loads `silverfox_mobile`, exposes `catalog`, `inspectInput`, `sensorPreview`, `render` and `renderWithProgress` with wire protocol `v=1` JSON).
 - **Verified Asset Promotion**: `ProfileAssets.java` reads the build-generated `manifest.sha256`, verifies every staged film/print profile (`profiles/film/*.json`, `profiles/print/*.json`), `profiles/CHANGELOG.txt`, `profiles/SPEKTRAFILM_LICENSE.txt`, and root `LICENSES.md`, and atomically promotes them into an app-private versioned directory.
-- **SAF Media Handling**: `InputMedia.java` uses Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), enforces JPEG/PNG magic bytes, explicitly rejects RAW/DNG, and enforces a 64 MiB streaming cap into private cache.
+- **SAF Media Handling**: `InputMedia.java` uses Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`), routes by file signature and counts actual stream bytes into private cache. JPEG/PNG allow 64 MiB and RAW allows 96 MiB. Native inspection validates the container before use.
 - **Concurrency & Lifecycle**: `RenderController.java` uses a single background executor, immutable state snapshots, generation-based stale-result guarding, retained render output across rotation (`onRetainNonConfigurationInstance`), cooperative cancellation, and retry.
 - **Modes & Controls**: `MainActivity.java` and `PreviewView.java` provide **Develop** (full-frame statistical preview up to 1024 px with a central 1 mm reticle) and **Inspect crystals** (central 1 mm patch at 4 µm/px, disabling Grain with an explanation), ordered physically (Camera → Film → Print), with EN/KO copy, Silver/Dark body themes, keyboard focus rings, reduced-motion respect, Reset, and Sources & About.
 
@@ -15,14 +15,28 @@ Offline-only Android application for Silverfox built directly with the Android S
 
 **Choose photo → Develop photo → Choose export size → Maximum (original) → choose a folder and tap Save in Android’s picker.** Develop shows a preview. No file is saved until the destination stream closes successfully. The confirmation uses the provider’s display name when available.
 
-Choose one to 64 JPEG or opaque static PNG documents. The picker reads each original into private storage without modifying the provider file. A single selection opens an oriented preview.
+Choose one to 64 JPEG, opaque static PNG, supported DNG or Sony ARW documents. Choose **All files** if the provider hides RAW files under another MIME type. The picker reads each original into private storage without modifying the provider file. A single selection opens an oriented preview.
 
 - **Develop photo** makes a preview up to 1024 px on the long edge. The maximum export dimensions shown before and after Develop come from the oriented original. For example, a 6720 × 4480 source offers **Maximum** at 6720 × 4480 and **Save Smaller Photo** at 3360 × 2240. EXIF rotation can swap those axes. The 1680 × 1120 preview input and 1024 × 683 preview result never set the export size.
 - **Maximum** renders the pristine staged file as supplied, with no sampling or automatic reduction on failure. **Save Smaller Photo** separately samples the original by a power of two, at least 2 and enough to fit a 4096 px long edge. If the decoder can round an odd axis either way, the dialog shows an upper bound and the prepared result shows the actual dimensions. A one-pixel image has only one possible size. Changing sizes keeps the prior JPEG until the new one succeeds. Cancelling or a recoverable failure leaves the choice available.
 - **Inspect Crystals → Render Crystal Patch** is optional and works before or after Develop. **Save Patch** copies the existing 250 × 250 JPEG. **Keep Patch** marks it for this session without saving a file. Inspection always uses the central 1 × 1 mm on a 36 mm frame, at 4 µm per output pixel. There is no movable crop or whole-photo crystal effect. Very narrow panoramas can lack room for this square.
 - Hold still with one finger to compare the sampled original at the same position and scale. A patch comparison uses the matching central square. Pinch to zoom between fit and 8×, drag to pan, and double tap to reset. Dragging, another pointer, cancellation and leaving the view end comparison. Zoom and pan only affect the display.
-- Each selection has separate photo and patch results keyed by the settings that affect them. A tab change never renders, including during a job. Grain strength affects only the photo. A stock, development, exposure, print, grade or seed change invalidates both. New selections invalidate both even if the display names match. Cached exports survive a cancelled picker and a failed destination write. Missing or damaged outputs require an explicit new render.
+- Each selection has separate photo and patch results keyed by the settings that affect them. A tab change never renders, including during a job. Grain strength and halation affect only the photo. A stock, development, exposure, print, grade or seed change invalidates both. New selections invalidate both even if the display names match. Cached exports survive a cancelled picker and a failed destination write. Missing or damaged outputs require an explicit new render.
 - Crystal progress counts completed dye-layer area across native tiles. The estimate uses elapsed time since dye work began and appears after two measurements. Decoding, calibration and finishing have no measured fraction. Cancellation suppresses late output immediately. A running native call may finish before the worker takes the next job.
+
+### RAW photos
+
+The mobile decoder accepts a limited set of little-endian, single-plane Bayer files. Uncompressed DNG 1.x requires 12- or 16-bit strips, a standard RGB 2 × 2 CFA and camera colour matrix. The supported Sony layout is ILCE-7M3 (A7 III) 6048 × 4024, 14-bit compressed ARW2. Ordinary TIFFs, compressed or tiled DNG, other Sony layouts and unsupported metadata are rejected. A name or MIME type alone cannot qualify a file.
+
+The full sensor raster is limited to 32 MP and 16,384 px per axis. Native checks bound the TIFF graph to 16 directories with at most 512 entries each, a 4 MiB metadata budget and 4096 strips. Strip lengths, offsets, calibration directories, active area and integer default crop are checked on the same bytes passed to rawler. Maximum shows the oriented crop, for example 6000 × 4000 for the A7 III fixture. Only sensor measurements feed the photo pipeline. The original comparison is a daylight-balanced sRGB rendering of that sensor data. Embedded JPEGs are never decoded.
+
+Large previews bin Bayer samples before RGB conversion, with the sampling factor bounded using the entire sensor raster. Develop and the before view are capped at 1024 px. Maximum demosaics at original resolution. Smaller bins the original CFA by at least two, with a 4096 px maximum edge. Both sizes start again from the staged RAW.
+
+### Halation
+
+Move **Halation** from 0× (off) through 1× (stock) to 5× in 0.1× steps. Glow depends on the stock and the scene. On a single photo the slider opens **Halation preview** after a 320 ms pause. Hold the sampled image for the stock comparison. Both renders use the same source, settings and seed except for halation. Moving the slider, changing tabs or sources, starting another operation or closing the comparison invalidates late frames. A previously developed view stays labelled until you Develop again. The comparison never becomes a saveable result.
+
+The optional v1 JSON field `halation` defaults to 1.0 and accepts finite values from 0 through 5. The selected value is part of photo cache identity and the immutable batch, Develop and export requests. Crystal patches always use 1× and retain their own cache. For RAW only, `smallerRaw: true` with `fullResolution: true` requests the complete explicitly reduced sensor grid.
 
 ### Batches
 
@@ -34,7 +48,7 @@ Use a destination provider with read/write file descriptors and a fresh empty fi
 
 ### Grain and New sample
 
-The circular **?** beside **New sample** explains the seed. Pressing New sample changes only the nonzero signed seed. Stock, exposure, development, paper, grade and grain strength stay fixed. The next explicit render uses that seed. Repeating identical settings at the same resolution is deterministic.
+The circular **?** beside **New sample** explains the seed. Pressing New sample changes only the nonzero signed seed. Stock, exposure, development, paper, grade, grain strength and halation stay fixed. The next explicit render uses that seed. Repeating identical settings at the same resolution is deterministic.
 
 - For **Develop**, `Params.seed` enters `normal(x, y, layer, seed)` in `core/src/render.rs`. The renderer filters that noise and scales it by grain strength and the film’s grain data. Zero strength or absent grain data makes the seed immaterial to photo pixels. Preview and full-size renders use different pixel grids.
 - For **Inspect Crystals**, `inspect_crystals` passes the seed through `picture_with_progress` to `Emulsion::patch` in `core/src/crystals.rs`. Layer, coat, crystal class and cell coordinates determine the Poisson draws for developed crystals. The seed changes that realization. Grain strength is ignored. The reported total crystal count comes from emulsion density and area.
@@ -50,14 +64,15 @@ On a Linux x86-64 build machine, after reviewing and accepting the SDK terms you
 
 ```sh
 rustup target add --toolchain 1.95.0 aarch64-linux-android
+export PATH="$JAVA_HOME/bin:$PATH"
 export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/29.0.14206865"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false \
+CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 \
   cargo +1.95.0 build --release --locked -p silverfox-mobile --lib --target aarch64-linux-android
 ./android/build.sh
 ```
 
-Output: `android/build/Silverfox-debug.apk` (16 KiB page-aligned via `zipalign -P 16` and signed with a debug keystore kept outside the tracked repository under `${XDG_DATA_HOME:-$HOME/.local/share}/silverfox-android/debug.keystore`).
+Output: `android/out/Silverfox-debug.apk` (16 KiB page-aligned via `zipalign -P 16` and signed with a debug keystore kept outside the tracked repository under `${XDG_DATA_HOME:-$HOME/.local/share}/silverfox-android/debug.keystore`).
 
 ## Release and headless checks
 
@@ -77,7 +92,17 @@ java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_T
 javac --release 8 -cp "$ANDROID_SDK_ROOT/platforms/android-35/android.jar" -d android/build/check "$J"/*.java
 ```
 
-On a device, verify rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, switching modes while processing, rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on **?**, and a mixed batch saved after cancelling the first destination.
+For v5 use a scratch directory outside the checkout, Python with Pillow and the local CC0 Raw.pixls.us item 2414. Set `ARW` to that file. The harness verifies its pinned SHA-256 before reading any sensor data. It checks JPEG readback, v1 byte equality, comparison generations, source hashes, unsupported TIFF and damaged DNG rejection, both export sizes and a mixed batch ZIP.
+
+```bash
+work=$(mktemp -d)
+python3 android/tests/sensor_fixtures.py "$work/inputs"
+javac --release 8 -cp android/build/workflow -d android/build/workflow android/tests/SensorSmoke.java
+java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_TARGET_DIR/release" \
+  -cp android/build/workflow org.silverfox.mobile.SensorSmoke profiles "$work/inputs" "$ARW" "$work/results"
+```
+
+On a device, verify RAW selection and the All files fallback, halation slider updates and hold comparison across rotation, rotated and mirrored large JPEG/PNG sampling, maximum and smaller choices before and after a failed save, peak memory, the system picker, a stalled provider, switching modes while processing, rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on **?**, and a mixed batch saved after cancelling the first destination.
 
 ## Host Swing Fallback
 
@@ -100,14 +125,14 @@ java -Djava.library.path=target/release -cp /tmp/sf-host HostPreviewApp profiles
 
 ## Scope and limits
 
-The `org.silverfox.mobile` app (version code 4, version 0.4.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW/DNG is unsupported. Android samples preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
+The `org.silverfox.mobile` app (version code 5, version 0.5.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW has the separate limits above. Android samples JPEG/PNG preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
 
 The mobile bridge checks metadata before decoder construction. It limits JPEG ICC segments to 4 MiB in total. PNG profiles and compressed text share a 4 MiB decompressed budget, with at most 1024 ancillary chunks per PNG. Accepted color profiles pass through unchanged to the decoder.
 
-Android and native code use the same encoded byte, dimension and pixel limits for inspection and rendering. The maximum decoded raster is 64 million pixels at six bytes per pixel (opaque RGB16). The separate 80 MiB codec allocation setting applies to internal buffers where the decoder supports it. The app does not query phone RAM to decide eligibility.
+For JPEG/PNG, Android and native code use the same encoded byte, dimension and pixel limits for inspection and rendering. The maximum decoded raster is 64 million pixels at six bytes per pixel (opaque RGB16). The separate 80 MiB codec allocation setting applies to internal buffers where the decoder supports it. The app does not query phone RAM to decide eligibility.
 
 Full statistical export releases the source and interleaved exposure buffers before halation. The kernel FFT transforms complete rows in groups and writes them directly into the transposed plane, keeping two full padded complex planes live at peak instead of three. The full image, padding, optical model, grain coordinates and JPEG quality are unchanged. Large renders can still exhaust memory or trigger process termination. A recoverable error is reported without substituting a preview or smaller export.
 
-The v1 render request defaults to preview size. Only `statistical` accepts `"fullResolution": true`. This renders every pixel of the supplied oriented raster. The bridge rejects over-limit input before allocating the raster. Android chooses either the original or an explicitly authorized source sample, checks its dimensions and verifies that source, working and output dimensions agree. The output is an sRGB JPEG95 with orientation baked into its pixels. Camera metadata is not copied.
+The v1 render request defaults to preview size. Only `statistical` accepts `"fullResolution": true`. This renders every pixel of the supplied oriented raster or explicitly requested smaller sensor grid. The bridge rejects over-limit input before allocating the raster. Android chooses either the original or an explicitly authorized source sample, checks its dimensions and verifies that source, working and output dimensions agree. The output is an sRGB JPEG95 with orientation baked into its pixels. Camera metadata is not copied.
 
 Silverfox models its own film-stock profiles and simulates layer exposure, halation, and development. This is independent of AaronFilm: no original camera capture, proprietary film-stock equivalence, full 14.7-billion-crystal claim, or custom inverted-wavelength stock. The bundled profile data and source notices are exposed in-app; local debug builds are not a grant to redistribute the app.

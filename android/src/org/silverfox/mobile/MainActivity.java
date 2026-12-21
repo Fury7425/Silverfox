@@ -58,6 +58,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final String STATE_FILM = "film";
     private static final String STATE_DEV = "dev";
     private static final String STATE_EV = "ev";
+    private static final String STATE_HALATION = "halation";
     private static final String STATE_GRAIN = "grain";
     private static final String STATE_PRINT = "print";
     private static final String STATE_GRADE = "grade";
@@ -139,6 +140,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView developmentLabelView;
     private LinearLayout developmentChipsRow;
     private TextView developmentHelpView;
+    private TextView halationLabel, halationHelp, comparisonCaption;
+    private Button halationValue, comparisonButton;
+    private SeekBar halationSlider;
+    private PreviewView comparisonView;
     private TextView grainLabelView;
     private Button grainValueButton;
     private SeekBar grainSeekBar;
@@ -200,7 +205,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         savedInstanceState.getDouble(STATE_GRAIN, WireModels.DEFAULT_GRAIN),
                         savedInstanceState.getString(STATE_PRINT, null),
                         savedInstanceState.getInt(STATE_GRADE, 0),
-                        savedInstanceState.getInt(STATE_SEED, WireModels.DEFAULT_SEED)
+                        savedInstanceState.getInt(STATE_SEED, WireModels.DEFAULT_SEED),
+                        savedInstanceState.getDouble(STATE_HALATION, 1.0)
                 );
                 controller.restorePersistedInputIfPresent(
                         savedInstanceState.getString(STATE_INPUT_PATH, null),
@@ -246,6 +252,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             outState.putString(STATE_FILM, s.filmId);
             outState.putInt(STATE_DEV, s.development);
             outState.putDouble(STATE_EV, s.ev);
+            outState.putDouble(STATE_HALATION, s.halation);
             outState.putDouble(STATE_GRAIN, s.grain);
             outState.putString(STATE_PRINT, s.printId);
             outState.putInt(STATE_GRADE, s.grade);
@@ -264,6 +271,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     protected void onPause() {
         resumed = false;
         previewView.endComparison();
+        comparisonView.endComparison();
         super.onPause();
     }
 
@@ -931,6 +939,38 @@ public final class MainActivity extends Activity implements RenderController.Lis
         developmentContainer.addView(developmentHelpView);
         filmCard.addView(developmentContainer);
 
+        LinearLayout haloHeader = new LinearLayout(this);
+        haloHeader.setGravity(Gravity.CENTER_VERTICAL);
+        addTopMargin(haloHeader, 12);
+        halationLabel = makeControlLabel();
+        haloHeader.addView(halationLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        halationValue = makeValueResetButton();
+        halationValue.setOnClickListener(v -> applyHalation(1));
+        haloHeader.addView(halationValue);
+        filmCard.addView(haloHeader);
+        halationSlider = new SeekBar(this);
+        halationSlider.setMax(50);
+        halationSlider.setMinimumHeight(UiStyle.dp(this, 48));
+        halationSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int step, boolean user) {
+                if (user && !bindingControls && bar.isEnabled()) applyHalation(step / 10.0);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        filmCard.addView(halationSlider);
+        halationHelp = makeHelpText();
+        filmCard.addView(halationHelp);
+        comparisonButton = makeActionButton();
+        comparisonButton.setOnClickListener(v -> controller.toggleComparison());
+        filmCard.addView(comparisonButton);
+        addTopMargin(comparisonButton, 8);
+        comparisonCaption = makeHelpText();
+        filmCard.addView(comparisonCaption);
+        comparisonView = new PreviewView(this);
+        filmCard.addView(comparisonView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiStyle.dp(this, 248)));
+
         // Grain
         LinearLayout grainHeader = new LinearLayout(this);
         grainHeader.setOrientation(LinearLayout.HORIZONTAL);
@@ -1440,14 +1480,16 @@ public final class MainActivity extends Activity implements RenderController.Lis
                     prefix = w.previewSize(snap.plan.dimensions(1),
                             snap.successes == 0 ? null : snap.items.get(0).result);
                 }
-                renderMetaView.setText(prefix + w.formatRenderSummary(snap.rendered.result, catalog, snap.batch));
+                renderMetaView.setText(snap.previousPhoto ? w.previousDevelop()
+                        : prefix + w.formatRenderSummary(snap.rendered.result, catalog, snap.batch));
             } else {
                 previewView.setRenderedImage(snap.before, null, false, snap.before == null ? w.noPhoto : w.original());
                 boolean empty = snap.inputFile == null && !snap.batch;
                 previewFrame.setVisibility(snap.batch ? View.GONE : View.VISIBLE);
                 emptyStateOverlay.setVisibility(empty ? View.VISIBLE : View.GONE);
                 patchCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
-                patchCaptionView.setText(snap.batch ? w.selection(snap.items.size()) : w.original());
+                patchCaptionView.setText(snap.batch ? w.selection(snap.items.size())
+                        : snap.plan != null && snap.plan.sensor != null ? w.sensorPreview(snap.plan.sensor) : w.original());
                 boolean showPlan = !crystalMode && snap.plan != null;
                 renderMetaView.setVisibility(showPlan ? View.VISIBLE : View.GONE);
                 if (showPlan) renderMetaView.setText(w.exportSize(snap.plan.dimensions(1)));
@@ -1543,6 +1585,32 @@ public final class MainActivity extends Activity implements RenderController.Lis
             } else {
                 developmentContainer.setVisibility(View.GONE);
             }
+
+            boolean haloEnabled = hasCatalog && !crystalMode && idle && !snap.locked;
+            String value = Strings.formatGrain(s.halation) + "×";
+            halationLabel.setText(w.halation());
+            halationLabel.setTextColor(p.ink);
+            halationHelp.setText(w.halationHelp(crystalMode));
+            halationHelp.setTextColor(p.sub);
+            halationValue.setEnabled(haloEnabled);
+            halationValue.setText(value);
+            halationValue.setContentDescription(w.halation() + " " + value + ". " + w.resetHalation());
+            styleButton(halationValue, p, false, false);
+            halationSlider.setEnabled(haloEnabled);
+            halationSlider.setProgress((int) Math.round(s.halation * 10));
+            halationSlider.setContentDescription(w.halation() + " " + value);
+            tintSeekBar(halationSlider, p, haloEnabled);
+            comparisonButton.setVisibility(!crystalMode && snap.inputFile != null && !snap.batch ? View.VISIBLE : View.GONE);
+            comparisonButton.setEnabled(haloEnabled);
+            comparisonButton.setText(w.comparisonAction(snap.comparing));
+            styleButton(comparisonButton, p, false, false);
+            String caption = w.comparisonLabel(value, snap.comparingBusy, snap.selected == null);
+            comparisonCaption.setText(caption);
+            comparisonCaption.setTextColor(p.sub);
+            comparisonCaption.setVisibility(snap.comparing ? View.VISIBLE : View.GONE);
+            comparisonView.setPalette(p);
+            comparisonView.setHalationImages(snap.selected, snap.stock, caption);
+            comparisonView.setVisibility(snap.comparing && snap.selected != null ? View.VISIBLE : View.GONE);
 
             // Film: Grain (explicitly DISABLED with explanation in Inspect crystals mode)
             boolean grainEnabled = !crystalMode;
@@ -1669,7 +1737,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed
+                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation
                     ));
                 }
             });
@@ -1694,7 +1762,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed
+                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation
                     ));
                 }
             });
@@ -1761,15 +1829,21 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 ? snap.catalog.resolvePrintForFilm(film, cur.printId)
                 : film.defaultPrint;
         controller.updateSettings(new RenderSettings(
-                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed
+                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation
         ));
     }
 
     private void applyEv(double ev) {
         RenderSettings cur = controller.snapshot().settings;
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed
+                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation
         ));
+    }
+
+    private void applyHalation(double value) {
+        RenderSettings current = controller.snapshot().settings;
+        if (WireModels.MODE_STATISTICAL.equals(current.mode))
+            controller.updateSettings(current.withHalation(value));
     }
 
     private void applyGrain(double grain) {
@@ -1778,7 +1852,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             return;
         }
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed
+                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation
         ));
     }
 
@@ -1840,12 +1914,22 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
     private void launchOpenPhotoPicker() {
         if (!controller.canChoose()) return;
+        new AlertDialog.Builder(this).setTitle(str().openPhoto)
+                .setItems(new String[]{str().photoFormats(), str().allFiles()},
+                        (dialog, which) -> openDocuments(which == 1))
+                .setNegativeButton(str().cancel, null).show();
+    }
+
+    private void openDocuments(boolean allFiles) {
+        if (!controller.canChoose()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setType("image/*");
+        intent.setType(allFiles ? "*/*" : "image/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
+        if (!allFiles) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/jpeg", "image/png", "image/x-adobe-dng", "image/dng",
+                "image/x-sony-arw", "image/arw", "image/x-raw", "image/tiff"});
         try {
             startActivityForResult(intent, REQ_OPEN_PHOTO);
         } catch (RuntimeException e) {
@@ -1976,7 +2060,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                                     cur.grain,
                                     compatible.get(which).id,
                                     0,
-                                    cur.seed
+                                    cur.seed, cur.halation
                             ));
                         }
                     }

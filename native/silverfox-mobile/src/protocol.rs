@@ -186,6 +186,11 @@ pub struct RenderRequest {
     pub development: usize,
     pub ev: f64,
     pub grain: f64,
+    #[serde(default = "stock_halation")]
+    pub halation: f64,
+    /// Explicit smaller sensor export. Finished pictures are sampled by Android.
+    #[serde(default, rename = "smallerRaw")]
+    pub smaller_raw: bool,
     pub print: RequiredNullableString,
     pub grade: usize,
     pub seed: i32,
@@ -194,6 +199,8 @@ pub struct RenderRequest {
     #[serde(default, rename = "fullResolution")]
     pub full_resolution: bool,
 }
+
+fn stock_halation() -> f64 { 1.0 }
 
 impl RenderRequest {
     pub fn parse(raw: &str) -> Result<Self, EngineError> {
@@ -206,7 +213,7 @@ impl RenderRequest {
         let req: RenderRequest = serde_json::from_str(raw).map_err(|_| {
             EngineError::new(
                 ErrorCode::BadRequest,
-                "invalid render request JSON: all fields are required with valid types",
+                "invalid render request JSON or field type",
             )
         })?;
         req.validate_static()?;
@@ -243,6 +250,12 @@ impl RenderRequest {
                 ErrorCode::BadRequest,
                 "grain must be a finite number in [0, 2]",
             ));
+        }
+        if !self.halation.is_finite() || !(0.0..=5.0).contains(&self.halation) {
+            return Err(EngineError::new(ErrorCode::BadRequest, "halation must be finite in [0, 5]"));
+        }
+        if self.smaller_raw && !self.full_resolution {
+            return Err(EngineError::new(ErrorCode::BadRequest, "smallerRaw requires a photo export"));
         }
         if self.seed == 0 {
             return Err(EngineError::new(
