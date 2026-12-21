@@ -56,12 +56,12 @@ The workflow suite uses production JNI with synthetic images to exercise generat
 
 ```sh
 J=android/src/org/silverfox/mobile
-javac --release 8 -d android/build/workflow "$J"/{Native,Json,WireModels,InputMedia,PhotoPlan,PhotoWorkflow,RenderSettings,CrystalProgress}.java android/tests/WorkflowSmoke.java
+javac --release 8 -d android/build/workflow "$J"/{Native,Json,WireModels,InputMedia,PhotoImport,PhotoPlan,PhotoWorkflow,RenderSettings,CrystalProgress}.java android/tests/WorkflowSmoke.java
 java -Xcheck:jni -Djava.library.path=target/release -cp android/build/workflow org.silverfox.mobile.WorkflowSmoke profiles
 CARGO_BUILD_JOBS=1 cargo +1.95.0 test --release --locked -p silverfox-mobile -- --test-threads=1
 ```
 
-On Android, also check picker cancellation and reselect after two corrupt files, rotated and mirrored large JPEG/PNG sampling, press/release and scroll cancellation, rotation mid-render, Apply across tabs, and a mixed batch saved to local storage after cancelling the first destination.
+On Android, also check process recreation with the picker open (latest selection loads once without rendering), cancellation of a stalled provider pipe followed by a fresh selection, picker cancellation and reselect after two corrupt files, rotated and mirrored large JPEG/PNG sampling, press/release and scroll cancellation, rotation mid-render, Apply across tabs, and a mixed batch saved to local storage after cancelling the first destination.
 
 ## Host Swing Fallback
 

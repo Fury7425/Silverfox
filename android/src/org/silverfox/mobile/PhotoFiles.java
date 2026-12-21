@@ -1,12 +1,14 @@
 package org.silverfox.mobile;
 
 import android.content.ContentResolver;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ColorSpace;
 import android.graphics.Matrix;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
@@ -20,37 +22,41 @@ import java.io.OutputStream;
 final class PhotoFiles {
     private PhotoFiles() {}
 
-    static String displayName(ContentResolver resolver, Uri uri) {
-        try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int index = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (index >= 0 && !c.isNull(index)) {
-                    String name = c.getString(index);
-                    if (name != null && name.length() <= 256) return name;
-                }
-            }
-        } catch (RuntimeException ignored) {
-            // Optional provider metadata. Readability is determined by the actual stream.
-        }
-        return null;
-    }
-
     static InputMedia.StagedInput stage(ContentResolver resolver, Uri uri, File dir) throws IOException {
         if (!"content".equals(uri.getScheme())) throw new IOException("Expected a document URI");
-        String mime = null;
-        try {
-            mime = resolver.getType(uri);
-        } catch (RuntimeException ignored) {}
-        if (mime != null && mime.length() > 256) mime = null;
-        String name = displayName(resolver, uri);
-        InputMedia.StagedInput input = null;
-        try (InputStream in = resolver.openInputStream(uri)) {
-            input = InputMedia.stageToPrivateCache(in, dir, name, mime, -1);
-            return input;
-        } catch (IOException | RuntimeException e) {
-            if (input != null) input.file.delete();
-            throw e;
-        }
+        CancellationSignal signal = new CancellationSignal();
+        return PhotoImport.stage(job -> {
+            String name = null, mime = null;
+            String[] columns = {OpenableColumns.DISPLAY_NAME, "mime_type"};
+            try (Cursor cursor = resolver.query(uri, columns, null, null, null, signal)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    name = metadata(cursor, columns[0]);
+                    mime = metadata(cursor, columns[1]);
+                }
+            } catch (RuntimeException ignored) {
+                // Metadata is optional. Avoid getType(), which has no cancellation signal.
+            }
+            signal.throwIfCanceled();
+            InputMedia.StagedInput input = null;
+            try (AssetFileDescriptor fd = resolver.openAssetFileDescriptor(uri, "r", signal)) {
+                if (fd == null) throw new IOException("Cannot open photo");
+                job.track(fd);
+                try (InputStream in = fd.createInputStream()) {
+                    job.track(in);
+                    input = InputMedia.stageToPrivateCache(in, dir, name, mime, -1);
+                    return input;
+                }
+            } catch (IOException | RuntimeException e) {
+                if (input != null) input.file.delete();
+                throw e;
+            }
+        }, signal::cancel);
+    }
+
+    private static String metadata(Cursor cursor, String column) {
+        int index = cursor.getColumnIndex(column);
+        String value = index < 0 ? null : cursor.getString(index);
+        return value != null && value.length() <= 256 ? value : null;
     }
 
     static PhotoPlan inspect(File file) throws WireModels.WireException {

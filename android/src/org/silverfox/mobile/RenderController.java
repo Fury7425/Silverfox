@@ -23,7 +23,7 @@ import org.silverfox.mobile.PhotoWorkflow.Status;
 
 /**
  * Retained across rotation. All transitions (including native callbacks) synchronize on this
- * controller. Only the single worker touches photo bytes. The UI keeps one before/after pair.
+ * controller. Provider reads are isolated from the serial render worker. The UI keeps one before/after pair.
  */
 public final class RenderController {
     static final long NO_GENERATION = 0L;
@@ -75,7 +75,7 @@ public final class RenderController {
         final WireModels.Catalog catalog;
         final File inputFile;
         final Bitmap before;
-        final String sourceDisplayName, noticeArg;
+        final String sourceDisplayName;
         final RenderSettings settings;
         final RenderedOutput rendered;
         final long currentGeneration, remainingSeconds;
@@ -108,7 +108,6 @@ public final class RenderController {
             busy = c.busy;
             error = c.error;
             noticeKind = c.notice;
-            noticeArg = c.savedName;
             offer = c.offer;
             reduced = c.reduced;
             fraction = c.progress.fraction;
@@ -128,13 +127,14 @@ public final class RenderController {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final PhotoWorkflow run = new PhotoWorkflow();
     private List<Uri> sources = Collections.emptyList();
+    private List<Uri> pendingSelection;
     private ProfileAssets.AssetBundle assets;
     private WireModels.Catalog catalog;
     private Listener listener;
     private BusyState busy = BusyState.IDLE;
     private ErrorState error;
     private NoticeKind notice = NoticeKind.NONE;
-    private String savedName, sourceDisplayName;
+    private String sourceDisplayName;
     private File inputFile;
     private PhotoPlan offer;
     private Bitmap before;
@@ -142,6 +142,7 @@ public final class RenderController {
     private Future<?> task;
     private boolean closed, posted, reduced;
     private long pendingSave;
+    private ExportTarget readyPicker;
     private CrystalProgress progress = new CrystalProgress();
 
     RenderController(Context context) {
@@ -197,6 +198,7 @@ public final class RenderController {
         begin(BusyState.LOADING_PROFILES);
         worker.execute(() -> {
             try {
+                InputMedia.sweepOldScratch(dir);
                 ProfileAssets.AssetBundle bundle = ProfileAssets.ensureVerifiedAssets(context);
                 WireModels.Catalog parsed = WireModels.Catalog.parseResponse(
                         Native.catalog(bundle.profilesDir.getAbsolutePath()));
@@ -207,7 +209,13 @@ public final class RenderController {
                     catalog = parsed;
                     run.settings = run.settings.normalizeForCatalog(parsed);
                     busy = BusyState.IDLE;
-                    if (inputFile != null) loadSingle(inputFile, false);
+                    if (pendingSelection != null) {
+                        List<Uri> selection = pendingSelection;
+                        pendingSelection = null;
+                        select(selection);
+                    } else if (inputFile != null) {
+                        loadSingle(inputFile, false);
+                    }
                     publish();
                 }
             } catch (Throwable e) {
@@ -231,8 +239,14 @@ public final class RenderController {
     }
 
     synchronized void select(List<Uri> uris) {
-        if (closed || catalog == null || busy == BusyState.SAVING || pendingSave != 0
+        if (closed || busy == BusyState.SAVING || pendingSave != 0
                 || uris.isEmpty() || uris.size() > PhotoWorkflow.MAX_SELECTION) return;
+        if (catalog == null) {
+            // ACTION_OPEN_DOCUMENT can return before a recreated Activity finishes bootstrap.
+            // Keep only this task's temporary grants, including across catalog retries.
+            pendingSelection = new ArrayList<>(uris);
+            return;
+        }
         if (task != null) task.cancel(true);
         clean(run.snapshot(), inputFile);
         inputFile = null;
@@ -529,14 +543,21 @@ public final class RenderController {
                 && (run.batch() || (inputFile != null && inputFile.isFile()));
     }
 
-    synchronized ExportTarget beginSavePicker() {
-        if (!canSave(run.generation)) return null;
-        pendingSave = run.generation;
-        return new ExportTarget(run, sourceDisplayName);
+    synchronized boolean beginSavePicker() {
+        if (!canSave(run.generation)) return false;
+        checkAndSave(null);
+        return true;
+    }
+
+    synchronized ExportTarget takeReadyPicker() {
+        ExportTarget target = readyPicker;
+        readyPicker = null;
+        return target;
     }
 
     synchronized long getPendingSaveGeneration() { return pendingSave; }
     synchronized void clearPendingSaveGeneration() {
+        readyPicker = null;
         pendingSave = 0;
         publish();
     }
@@ -545,36 +566,38 @@ public final class RenderController {
         if (pendingSave != id || id == 0) return false;
         clearPendingSaveGeneration();
         if (!canSave(id) || sources.contains(destination)) return false;
+        checkAndSave(destination);
+        return true;
+    }
+
+    // A null destination is the preflight before ACTION_CREATE_DOCUMENT. Recheck after
+    // the picker returns, before opening its destination, and after a failed copy.
+    private void checkAndSave(Uri destination) {
         List<Item> items = run.snapshot();
         RenderSettings request = run.request;
         begin(BusyState.SAVING);
         worker.execute(() -> {
+            boolean writing = false;
             try {
-                for (int i = 0; i < items.size(); i++) {
-                    Item item = items.get(i);
-                    if (item.output != null && !item.available()) {
-                        synchronized (this) {
-                            if (!closed) {
-                                run.missing(i);
-                                rendered = null;
-                                if (run.batch()) before = null;
-                            }
-                        }
-                        if (item.beforeFile != null) item.beforeFile.delete();
-                        item.output.delete();
-                        throw new IOException("A cached result is missing. Process again.");
+                if (invalidateMissing(items)) throw new IOException("Cached results missing or damaged. Process again.");
+                if (destination == null) {
+                    synchronized (this) {
+                        if (closed) return;
+                        readyPicker = new ExportTarget(run, sourceDisplayName);
+                        pendingSave = run.generation;
                     }
+                    return;
                 }
+                writing = true;
                 try (OutputStream out = PhotoFiles.createEmpty(context.getContentResolver(), destination)) {
                     if (items.size() > 1) PhotoWorkflow.writeZip(items, request, out);
                     else InputMedia.copyFileToStream(items.get(0).output, out);
                 }
-                String name = PhotoFiles.displayName(context.getContentResolver(), destination);
                 synchronized (this) {
-                    savedName = name != null ? name : (items.size() > 1 ? "Silverfox.zip" : "Silverfox.jpg");
                     notice = NoticeKind.SAVED;
                 }
             } catch (Throwable e) {
+                if (writing) invalidateMissing(items);
                 synchronized (this) {
                     error = new ErrorState(ErrorCategory.SAVE_FAILED, e, run.exportable(run.generation));
                 }
@@ -585,6 +608,22 @@ public final class RenderController {
                 }
             }
         });
+    }
+
+    private boolean invalidateMissing(List<Item> items) {
+        List<Integer> missing = PhotoWorkflow.unavailable(items);
+        if (missing.isEmpty()) return false;
+        synchronized (this) {
+            if (closed) return true;
+            run.missing(missing);
+            rendered = null;
+            if (run.batch()) before = null;
+        }
+        for (int index : missing) {
+            Item item = items.get(index);
+            if (item.beforeFile != null) item.beforeFile.delete();
+            item.output.delete();
+        }
         return true;
     }
 

@@ -1,10 +1,12 @@
 package org.silverfox.mobile;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -18,7 +20,7 @@ final class PhotoWorkflow {
         final Status status;
         final File output, beforeFile;
         final WireModels.RenderResult result;
-        final long outputBytes;
+        final long outputBytes, checksum;
         final String detail;
 
         Item(String name, Status status, File output, String detail) {
@@ -30,14 +32,33 @@ final class PhotoWorkflow {
             this.beforeFile = beforeFile;
             this.result = result;
             this.outputBytes = output == null ? 0 : output.length();
+            this.checksum = output == null ? -1 : checksum(output, outputBytes);
             this.name = name;
             this.status = status;
             this.output = output;
             this.detail = detail;
         }
 
+        // Only computed for completed outputs, on the worker. Detect same-size damage too.
+        private static long checksum(File file, long expected) {
+            if (expected <= 0 || !file.isFile() || file.length() != expected) return -1;
+            CRC32 crc = new CRC32();
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buffer = new byte[32768];
+                while (expected > 0) {
+                    int n = in.read(buffer, 0, (int) Math.min(expected, buffer.length));
+                    if (n <= 0) return -1;
+                    crc.update(buffer, 0, n);
+                    expected -= n;
+                }
+                return in.read() == -1 ? crc.getValue() : -1;
+            } catch (IOException e) {
+                return -1;
+            }
+        }
+
         boolean available() {
-            return output != null && outputBytes > 0 && output.isFile() && output.length() == outputBytes;
+            return checksum >= 0 && checksum == checksum(output, outputBytes);
         }
     }
 
@@ -112,11 +133,22 @@ final class PhotoWorkflow {
         }
     }
 
-    // Preserve the rest of the batch if Android evicts one cached file before export.
-    void missing(int index) {
-        Item old = items.get(index);
-        items.set(index, new Item(old.name, Status.FAILED, null, "Cached result missing"));
-        generation++;
+    // Scan a snapshot outside the controller lock, then invalidate all losses together.
+    static List<Integer> unavailable(List<Item> snapshot) {
+        List<Integer> missing = new ArrayList<>();
+        for (int index = 0; index < snapshot.size(); index++) {
+            Item item = snapshot.get(index);
+            if (item.output != null && !item.available()) missing.add(index);
+        }
+        return missing;
+    }
+
+    void missing(List<Integer> indices) {
+        for (int index : indices) {
+            Item old = items.get(index);
+            items.set(index, new Item(old.name, Status.FAILED, null, "Cached result missing or damaged"));
+        }
+        if (!indices.isEmpty()) generation++;
     }
 
     boolean needsApply() { return !running && crystal() && !accepted && successes() > 0; }

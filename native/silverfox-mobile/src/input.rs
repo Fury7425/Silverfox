@@ -78,7 +78,7 @@ fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> 
     let format = sniff_jpeg_or_png(&bytes)?;
     if format == ImageFormat::Png {
         prescan_png(&bytes, probe)?;
-    } else if probe && !bytes.windows(2).any(|pair| pair == [0xff, 0xd9]) {
+    } else if !has_jpeg_end(&bytes) {
         // BitmapFactory may return a partial image on truncated JPEG streams.
         return Err(EngineError::new(ErrorCode::Decode, "incomplete JPEG"));
     }
@@ -133,6 +133,53 @@ pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
         source_height,
         working,
     })
+}
+
+// Walk only the capped encoded slice. Length-delimited segments (notably EXIF
+// thumbnails) may contain entire JPEGs. Ignore trailers after the outer EOI.
+fn has_jpeg_end(bytes: &[u8]) -> bool {
+    let Some(mut data) = bytes.strip_prefix(&[0xff, 0xd8]) else {
+        return false;
+    };
+    let mut in_scan = false;
+    let mut saw_scan = false;
+    loop {
+        if in_scan {
+            let Some(next) = data.iter().position(|&byte| byte == 0xff) else {
+                return false;
+            };
+            data = &data[next..];
+        }
+        if data.first() != Some(&0xff) {
+            return false;
+        }
+        while data.first() == Some(&0xff) {
+            data = &data[1..]; // marker prefix and optional fill bytes
+        }
+        let Some((&marker, rest)) = data.split_first() else {
+            return false;
+        };
+        data = rest;
+        match marker {
+            0xd9 => return saw_scan,
+            0x00 | 0xd0..=0xd7 if in_scan => continue, // stuffed FF or restart
+            0x00 | 0xd0..=0xd8 => return false,
+            0x01 => continue, // standalone TEM
+            _ => {}
+        }
+        let [hi, lo, ..] = *data else {
+            return false;
+        };
+        let length = u16::from_be_bytes([hi, lo]) as usize;
+        if length < 2 || length > data.len() {
+            return false;
+        }
+        data = &data[length..];
+        // Between progressive scans, parse tables and subsequent SOS headers.
+        // DNL may appear within a scan without ending entropy-coded data.
+        in_scan = marker == 0xda || (in_scan && marker == 0xdc);
+        saw_scan |= in_scan;
+    }
 }
 
 fn sniff_jpeg_or_png(bytes: &[u8]) -> Result<ImageFormat, EngineError> {
@@ -307,6 +354,52 @@ mod tests {
             assert!(validate_dimensions(w, h, true).is_err());
         }
         assert!(validate_dimensions(3000, 2000, false).is_ok());
+    }
+
+    #[test]
+    fn jpeg_thumbnail_cannot_terminate_the_main_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("camera.jpg");
+        let mut thumbnail = Vec::new();
+        JpegEncoder::new(&mut thumbnail)
+            .write_image(&[80; 3], 1, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        // TIFF IFD0 links to IFD1, whose JPEGInterchangeFormat points to byte 44.
+        let mut exif = vec![
+            73, 73, 42, 0, 8, 0, 0, 0, 0, 0, 14, 0, 0, 0, 2, 0,
+            1, 2, 4, 0, 1, 0, 0, 0, 44, 0, 0, 0, 2, 2, 4, 0, 1, 0, 0, 0,
+        ];
+        exif.extend_from_slice(&(thumbnail.len() as u32).to_le_bytes());
+        exif.extend_from_slice(&[0; 4]);
+        exif.extend_from_slice(&thumbnail);
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.write_image(&[120; 16 * 16 * 3], 16, 16, ExtendedColorType::Rgb8).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        assert!(inspect_input(&file).is_ok());
+        bytes.truncate(bytes.len() - 2);
+        assert!(bytes.windows(2).any(|pair| pair == [0xff, 0xd9]));
+        fs::write(&file, bytes).unwrap();
+        assert!(inspect_input(&file).is_err());
+    }
+
+    #[test]
+    fn jpeg_marker_boundaries_and_multiple_scans() {
+        let data = [
+            0xff, 0xd8, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0, 0,
+            0x12, 0xff, 0x00, 0xd9, 0xff, 0xd3, 0x34,
+            0xff, 0xc4, 0, 4, 0xff, 0xd9, // embedded marker between scans
+            0xff, 0xda, 0, 8, 1, 1, 0, 1, 63, 0,
+            0x56, 0xff, 0xff, 0xd9, 0x78,
+        ];
+        for end in 0..data.len() - 1 {
+            assert!(!has_jpeg_end(&data[..end]));
+        }
+        assert!(has_jpeg_end(&data));
+        for length in [0, 1, 9, 255] {
+            assert!(!has_jpeg_end(&[0xff, 0xd8, 0xff, 0xda, 0, length, 0xff, 0xd9]));
+        }
     }
 
     #[test]

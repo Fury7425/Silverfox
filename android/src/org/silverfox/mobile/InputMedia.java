@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Validates and copies user-selected JPEG/PNG images into an app-private cache directory
@@ -26,6 +27,25 @@ public final class InputMedia {
             ".dng", ".nef", ".nrw", ".arw", ".cr2", ".cr3", ".raf",
             ".rw2", ".orf", ".pef", ".srw", ".3fr", ".iiq", ".tif", ".tiff"
     };
+
+    private static final AtomicBoolean swept = new AtomicBoolean();
+
+    // Only these scratch files are never restored. A completed input or sample may
+    // still belong to a different Activity saved by Android, regardless of its age.
+    static void sweepOldScratch(File dir) {
+        if (!swept.compareAndSet(false, true)) return;
+        long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            String name = file.getName();
+            if (!((name.startsWith("render-") || name.startsWith("before-")) && name.endsWith(".jpg"))
+                    && !(name.startsWith("input-") && name.endsWith(".part"))
+                    && !(name.startsWith(".render-") && name.contains(".jpg.tmp."))) continue;
+            long modified = file.lastModified();
+            if (modified > 0 && modified < cutoff && file.isFile()) file.delete();
+        }
+    }
 
     private InputMedia() {
     }

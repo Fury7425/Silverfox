@@ -68,6 +68,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private RenderController.UiSnapshot lastSnapshot;
     private long pendingSaveGeneration = RenderController.NO_GENERATION;
 
+    private boolean resumed;
     private boolean korean;
     private boolean darkTheme;
     private boolean reducedMotion;
@@ -253,7 +254,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
     }
 
     @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        resumed = true;
+        showReadySavePicker();
+    }
+
+    @Override
     protected void onPause() {
+        resumed = false;
         previewView.endComparison();
         super.onPause();
     }
@@ -1342,6 +1351,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     public void onSnapshot(RenderController.UiSnapshot snap) {
         lastSnapshot = snap;
         bindSnapshot(snap);
+        if (resumed) showReadySavePicker();
     }
 
     private void bindSnapshot(RenderController.UiSnapshot snap) {
@@ -1499,7 +1509,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 noticeTextView.setText(w.renderCancelled);
             } else if (snap.noticeKind == RenderController.NoticeKind.SAVED) {
                 noticeBanner.setVisibility(View.VISIBLE);
-                noticeTextView.setText(w.savedPrefix + (snap.noticeArg != null ? snap.noticeArg : ""));
+                noticeTextView.setText(w.saved());
             } else {
                 noticeBanner.setVisibility(View.GONE);
             }
@@ -1835,6 +1845,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         if (!openButton.isEnabled()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.setType("image/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png"});
@@ -1847,14 +1858,17 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
     private void launchSavePhotoPicker() {
         if (draggingEv || draggingGrain) return;
-        RenderController.ExportTarget target = controller.beginSavePicker();
-        if (target == null) {
+        if (!controller.beginSavePicker()) {
             RenderController.UiSnapshot snap = controller.snapshot();
             if (snap.busy == RenderController.BusyState.IDLE) {
                 showSimpleDialog(str().savePhoto, str().noResultToSave);
             }
-            return;
         }
+    }
+
+    private void showReadySavePicker() {
+        RenderController.ExportTarget target = controller.takeReadyPicker();
+        if (target == null) return;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(target.zip ? "application/zip" : "image/jpeg");

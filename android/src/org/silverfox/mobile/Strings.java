@@ -476,6 +476,7 @@ public final class Strings {
     }
 
     String review() { return ko ? "결과 보기" : "Review results"; }
+    String saved() { return ko ? "저장했습니다" : "Saved"; }
     String saveZip() { return ko ? "ZIP 저장" : "Save ZIP"; }
     String original() { return ko ? "원본 미리보기" : "Original preview"; }
     String sampled() { return ko ? "축소본 미리보기" : "Reduced copy"; }

@@ -12,6 +12,11 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import javax.imageio.ImageIO;
@@ -32,9 +37,12 @@ public final class WorkflowSmoke {
             testTiming();
             byte[] photo = fixture();
             testStreams(dir, photo);
+            testProviderCancellation(dir, photo);
+            testCacheSweep(dir);
+            testProgressiveJpeg(dir);
             testGenerations(dir);
             testBatch(dir, args[0], photo);
-            System.out.println("WorkflowSmoke passed: samples, EXIF, ETA, streams, generations, mixed batch, ZIP retry");
+            System.out.println("WorkflowSmoke passed: samples, JPEG, ETA, streams, cancellation, cache, generations, batch, ZIP retry");
         } finally {
             for (File file : dir.toFile().listFiles()) Files.delete(file.toPath());
             Files.delete(dir);
@@ -123,6 +131,75 @@ public final class WorkflowSmoke {
         check(Arrays.equals(bytes, Files.readAllBytes(valid.file.toPath())), "reselect after repeated failures");
     }
 
+    private static void testProviderCancellation(Path dir, byte[] photo) throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            for (boolean opened : new boolean[]{false, true}) {
+                CountDownLatch blocked = new CountDownLatch(1);
+                CountDownLatch cancelled = new CountDownLatch(1);
+                CountDownLatch release = new CountDownLatch(1);
+                File abandoned = dir.resolve("late-" + opened + ".png").toFile();
+                Files.write(abandoned.toPath(), photo);
+                Future<?> stalled = worker.submit(() -> PhotoImport.stage(job -> {
+                    if (opened) job.track(cancelled::countDown);
+                    blocked.countDown();
+                    try {
+                        release.await(); // simulate a provider ignoring even close or cancel
+                    } catch (InterruptedException e) {
+                        throw new IOException(e);
+                    }
+                    return new InputMedia.StagedInput(abandoned, "late", "png", photo.length);
+                }, () -> { if (!opened) cancelled.countDown(); }));
+                try {
+                    check(blocked.await(3, TimeUnit.SECONDS), "entered provider");
+                    stalled.cancel(true);
+                    check(cancelled.await(3, TimeUnit.SECONDS), opened ? "close stream" : "cancel acquisition");
+                    Future<InputMedia.StagedInput> fresh = worker.submit(() -> PhotoImport.stage(job ->
+                            InputMedia.stageToPrivateCache(new ByteArrayInputStream(photo), dir.toFile(),
+                                    "fresh.png", null, -1), () -> {}));
+                    check(fresh.get(3, TimeUnit.SECONDS).file.isFile(), "reselect despite stalled provider");
+                } finally {
+                    release.countDown();
+                }
+                for (int i = 0; i < 300 && abandoned.exists(); i++) Thread.sleep(10);
+                check(!abandoned.exists(), "late staged copy discarded");
+            }
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    private static void testCacheSweep(Path dir) throws Exception {
+        String[] old = {"render-1.jpg", "before-2.jpg", "input-3.png.part", ".render-4.jpg.tmp.1.2",
+                "input-5.jpg", "sample-6.jpg", "unrelated"};
+        for (String name : old) {
+            File file = Files.createFile(dir.resolve(name)).toFile();
+            check(file.setLastModified(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2)), "age scratch");
+        }
+        Path fresh = Files.createFile(dir.resolve("render-7.jpg"));
+        InputMedia.sweepOldScratch(dir.toFile());
+        for (int i = 0; i < old.length; i++) {
+            check(Files.exists(dir.resolve(old[i])) == (i >= 4), "sweep " + old[i]);
+        }
+        check(Files.exists(fresh), "preserve fresh output");
+    }
+
+    private static void testProgressiveJpeg(Path dir) throws Exception {
+        Path path = dir.resolve("progressive.jpg");
+        javax.imageio.ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        try (javax.imageio.stream.ImageOutputStream out = ImageIO.createImageOutputStream(path.toFile())) {
+            writer.setOutput(out);
+            javax.imageio.ImageWriteParam params = writer.getDefaultWriteParam();
+            params.setProgressiveMode(javax.imageio.ImageWriteParam.MODE_DEFAULT);
+            BufferedImage image = new BufferedImage(96, 48, BufferedImage.TYPE_INT_RGB);
+            writer.write(null, new javax.imageio.IIOImage(image, null, null), params);
+        } finally {
+            writer.dispose();
+        }
+        Files.write(path, new byte[]{0, 1, 2}, java.nio.file.StandardOpenOption.APPEND);
+        check(new PhotoPlan(Native.inspectInput(path.toString())).width == 96, "progressive JPEG with trailer");
+    }
+
     private static void testGenerations(Path dir) {
         PhotoWorkflow run = new PhotoWorkflow();
         run.reset(1);
@@ -208,8 +285,21 @@ public final class WorkflowSmoke {
         check(names.size() == 2, "only successes in ZIP");
         Files.write(run.snapshot().get(0).output.toPath(), new byte[]{1});
         check(!run.snapshot().get(0).available(), "detect cache truncation");
-        run.missing(0);
+        run.missing(PhotoWorkflow.unavailable(run.snapshot()));
         check(!run.exportable(retry) && run.successes() == 1, "eviction invalidates outstanding picker");
         check(run.exportable(run.generation), "other result survives eviction");
+        Item intact = run.snapshot().get(2);
+        long next = run.start(true);
+        for (int i : new int[]{0, 1, 3}) {
+            Path output = Files.write(dir.resolve("retry-" + i + ".jpg"), new byte[]{1, 2, 3});
+            run.record(next, i, new Item("source", Status.READY, output.toFile(), ""));
+            if (i == 0) Files.delete(output);
+            else Files.write(output, i == 1 ? new byte[0] : new byte[]{1, 2, 4});
+        }
+        run.finish(next, false);
+        check(PhotoWorkflow.unavailable(run.snapshot()).equals(Arrays.asList(0, 1, 3)), "find all losses");
+        run.missing(PhotoWorkflow.unavailable(run.snapshot()));
+        run.start(true);
+        check(run.successes() == 1 && run.snapshot().get(2) == intact, "retry retains intact output");
     }
 }
