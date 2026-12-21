@@ -90,6 +90,8 @@ pub struct Params {
     pub neutral_light: bool,
     pub grain: f64,
     pub halation: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creative_halation: Option<halo::CreativeHalation>,
     pub interaction: f64,
     /// None: the film's default. Slides ignore it.
     pub print: Option<String>,
@@ -119,6 +121,7 @@ impl Default for Params {
             neutral_light: false,
             grain: 1.0,
             halation: 1.0,
+            creative_halation: None,
             interaction: 1.0,
             print: None,
             grade: 0,
@@ -224,7 +227,8 @@ impl Renderer {
         }
         let b = &self.baked.as_ref().unwrap().1;
 
-        let key = format!("{} {} {px} {:?} {} {} {} {:?}", view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light);
+        let key = format!("{} {} {px} {:?} {} {} {} {:?} {:?}",
+            view.id, film.id, p.filter, p.halation, p.recover, p.neutral_light, view.light, p.creative_halation);
         if self.exposure.as_ref().is_none_or(|(k, _)| *k != key) {
             (self.exposure, self.dyes) = (None, None);
             self.exposure = Some((key.clone(), expose(film, &b.table, view, p, px, &[])));
@@ -276,7 +280,9 @@ pub fn render_once(lib: &Library, mut photo: crate::Photo, p: &Params, space: Sp
     drop(all);
     for (i, plane) in e.iter_mut().enumerate() {
         if let Some(optics) = optics(film, i, p, 0.0) {
-            *plane = halo::spread_compact(plane, v.w, v.h, px, &optics)?;
+            let mut exposed = halo::spread_compact(plane, v.w, v.h, px, &optics)?;
+            creative(film, i, p, v, px, plane, &mut exposed);
+            *plane = exposed;
         }
     }
     let dyes = develop(film, &b, &e, v, p, px);
@@ -390,9 +396,23 @@ pub(crate) fn expose(film: &Profile, table: &[[f32; 3]], v: View, p: &Params, px
         .map(|i| {
             let e: Vec<f32> = all.par_iter().map(|c| c[i]).collect();
             let Some(o) = optics(film, i, p, cloud.get(i).copied().unwrap_or(0.0)) else { return e };
-            halo::spread(&e, v.w, v.h, px, &o)
+            let mut exposed = halo::spread(&e, v.w, v.h, px, &o);
+            creative(film, i, p, v, px, &e, &mut exposed);
+            exposed
         })
         .collect()
+}
+
+// Normalize the stock's layer response, retaining its hue (including blue
+// glow and monochrome) while giving weakly reflecting stocks useful headroom.
+fn creative(film: &Profile, i: usize, p: &Params, v: View, px: f64, incident: &[f32], exposed: &mut [f32]) {
+    if let Some(effect) = p.creative_halation {
+        let peak = film.layers.iter().map(|l| l.halation).fold(0.0, f64::max);
+        if peak > 0.0 {
+            let tint = (film.layers[i].halation / peak).max(0.0).powf(0.85);
+            effect.apply(incident, exposed, v.w, v.h, px, tint as f32);
+        }
+    }
 }
 
 fn optics<'a>(film: &'a Profile, i: usize, p: &Params, cloud_um: f64) -> Option<halo::Optics<'a>> {

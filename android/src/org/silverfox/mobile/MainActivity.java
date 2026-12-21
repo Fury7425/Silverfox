@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -35,6 +36,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import org.silverfox.mobile.WireModels.CreativeHalation;
 
 /**
  * Plain Android framework Activity implementing Silverfox's film simulation workflow:
@@ -59,6 +62,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final String STATE_DEV = "dev";
     private static final String STATE_EV = "ev";
     private static final String STATE_HALATION = "halation";
+    private static final String STATE_STRENGTH = "creative_strength";
+    private static final String STATE_SPREAD = "creative_spread";
     private static final String STATE_GRAIN = "grain";
     private static final String STATE_PRINT = "print";
     private static final String STATE_GRADE = "grade";
@@ -143,6 +148,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView halationLabel, halationHelp, comparisonCaption;
     private Button halationValue, comparisonButton;
     private SeekBar halationSlider;
+    private CheckBox creativeToggle;
+    private TextView creativeHelp;
+    private LinearLayout creativeControls;
+    private CreativeSlider strengthSlider, spreadSlider;
     private PreviewView comparisonView;
     private TextView grainLabelView;
     private Button grainValueButton;
@@ -206,7 +215,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         savedInstanceState.getString(STATE_PRINT, null),
                         savedInstanceState.getInt(STATE_GRADE, 0),
                         savedInstanceState.getInt(STATE_SEED, WireModels.DEFAULT_SEED),
-                        savedInstanceState.getDouble(STATE_HALATION, 1.0)
+                        savedInstanceState.getDouble(STATE_HALATION, 1.0),
+                        restoredCreative(savedInstanceState)
                 );
                 controller.restorePersistedInputIfPresent(
                         savedInstanceState.getString(STATE_INPUT_PATH, null),
@@ -220,6 +230,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
         applyThemeAndStrings();
         controller.attach(this);
         controller.bootstrapIfNeeded();
+    }
+
+    private static CreativeHalation restoredCreative(Bundle state) {
+        if (!state.containsKey(STATE_STRENGTH) || !state.containsKey(STATE_SPREAD)) return null;
+        try {
+            return new CreativeHalation(state.getDouble(STATE_STRENGTH), state.getDouble(STATE_SPREAD));
+        } catch (IllegalArgumentException invalidState) {
+            return null;
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -253,6 +272,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
             outState.putInt(STATE_DEV, s.development);
             outState.putDouble(STATE_EV, s.ev);
             outState.putDouble(STATE_HALATION, s.halation);
+            if (s.creative != null) {
+                outState.putDouble(STATE_STRENGTH, s.creative.strength);
+                outState.putDouble(STATE_SPREAD, s.creative.spread);
+            }
             outState.putDouble(STATE_GRAIN, s.grain);
             outState.putString(STATE_PRINT, s.printId);
             outState.putInt(STATE_GRADE, s.grade);
@@ -961,6 +984,21 @@ public final class MainActivity extends Activity implements RenderController.Lis
         filmCard.addView(halationSlider);
         halationHelp = makeHelpText();
         filmCard.addView(halationHelp);
+        creativeToggle = new CheckBox(this);
+        creativeToggle.setMinimumHeight(UiStyle.dp(this, 48));
+        creativeToggle.setOnCheckedChangeListener((button, checked) -> {
+            if (bindingControls || !button.isEnabled()) return;
+            RenderSettings s = controller.snapshot().settings;
+            controller.updateSettings(s.withCreative(checked ? CreativeHalation.DEFAULT : null));
+        });
+        filmCard.addView(creativeToggle);
+        creativeHelp = makeHelpText();
+        filmCard.addView(creativeHelp);
+        creativeControls = new LinearLayout(this);
+        creativeControls.setOrientation(LinearLayout.VERTICAL);
+        filmCard.addView(creativeControls);
+        strengthSlider = new CreativeSlider(true);
+        spreadSlider = new CreativeSlider(false);
         comparisonButton = makeActionButton();
         comparisonButton.setOnClickListener(v -> controller.toggleComparison());
         filmCard.addView(comparisonButton);
@@ -1598,8 +1636,28 @@ public final class MainActivity extends Activity implements RenderController.Lis
             styleButton(halationValue, p, false, false);
             halationSlider.setEnabled(haloEnabled);
             halationSlider.setProgress((int) Math.round(s.halation * 10));
-            halationSlider.setContentDescription(w.halation() + " " + value);
+            if (Build.VERSION.SDK_INT >= 30) {
+                halationSlider.setContentDescription(w.halation());
+                halationSlider.setStateDescription(value);
+            } else {
+                halationSlider.setContentDescription(w.halation() + " " + value);
+            }
             tintSeekBar(halationSlider, p, haloEnabled);
+            creativeToggle.setVisibility(crystalMode ? View.GONE : View.VISIBLE);
+            creativeToggle.setText(w.creative());
+            creativeToggle.setEnabled(haloEnabled);
+            creativeToggle.setChecked(s.creative != null);
+            creativeToggle.setTextColor(haloEnabled ? p.ink : p.sub);
+            creativeToggle.setButtonTintList(ColorStateList.valueOf(haloEnabled ? p.ink : p.sub));
+            creativeHelp.setVisibility(crystalMode ? View.GONE : View.VISIBLE);
+            creativeHelp.setText(w.creativeHelp());
+            creativeHelp.setTextColor(p.sub);
+            creativeControls.setVisibility(!crystalMode && s.creative != null ? View.VISIBLE : View.GONE);
+            if (s.creative != null && !crystalMode) {
+                strengthSlider.bind(s.creative, w, p, haloEnabled);
+                spreadSlider.bind(s.creative, w, p, haloEnabled);
+                value += " · " + w.creativeSummary(s.creative);
+            }
             comparisonButton.setVisibility(!crystalMode && snap.inputFile != null && !snap.batch ? View.VISIBLE : View.GONE);
             comparisonButton.setEnabled(haloEnabled);
             comparisonButton.setText(w.comparisonAction(snap.comparing));
@@ -1737,7 +1795,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation
+                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
                     ));
                 }
             });
@@ -1762,7 +1820,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation
+                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation, cur.creative
                     ));
                 }
             });
@@ -1829,15 +1887,73 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 ? snap.catalog.resolvePrintForFilm(film, cur.printId)
                 : film.defaultPrint;
         controller.updateSettings(new RenderSettings(
-                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation
+                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation, cur.creative
         ));
     }
 
     private void applyEv(double ev) {
         RenderSettings cur = controller.snapshot().settings;
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation
+                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
         ));
+    }
+
+    private final class CreativeSlider {
+        final boolean strength;
+        final TextView label = makeControlLabel();
+        final Button reset = makeActionButton();
+        final SeekBar bar = new SeekBar(MainActivity.this);
+
+        CreativeSlider(boolean strength) {
+            this.strength = strength;
+            LinearLayout header = new LinearLayout(MainActivity.this);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            header.addView(reset);
+            creativeControls.addView(header);
+            reset.setOnClickListener(v -> apply(strength
+                    ? CreativeHalation.DEFAULT.strength : CreativeHalation.DEFAULT.spread));
+            bar.setMinimumHeight(UiStyle.dp(MainActivity.this, 48));
+            bar.setFocusable(true);
+            bar.setMax(strength ? 100 : 20);
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar seek, int step, boolean user) {
+                    if (user && !bindingControls && seek.isEnabled())
+                        apply(strength ? step : (20 + 5 * step) / 100.0);
+                }
+                @Override public void onStartTrackingTouch(SeekBar seek) {}
+                @Override public void onStopTrackingTouch(SeekBar seek) {}
+            });
+            creativeControls.addView(bar);
+        }
+
+        void apply(double value) {
+            RenderSettings s = controller.snapshot().settings;
+            if (s.creative == null || !WireModels.MODE_STATISTICAL.equals(s.mode)) return;
+            controller.updateSettings(s.withCreative(strength
+                    ? new CreativeHalation(value, s.creative.spread)
+                    : new CreativeHalation(s.creative.strength, value)));
+        }
+
+        void bind(CreativeHalation effect, Strings w, ThemePalette p, boolean enabled) {
+            String name = strength ? w.strength() : w.spread();
+            String value = strength ? w.strengthValue(effect.strength) : w.spreadValue(effect.spread);
+            String initial = strength ? w.strengthValue(CreativeHalation.DEFAULT.strength)
+                    : w.spreadValue(CreativeHalation.DEFAULT.spread);
+            label.setText(name);
+            label.setTextColor(p.ink);
+            reset.setEnabled(enabled);
+            reset.setText(value);
+            reset.setContentDescription(name + " " + value + ". " + w.resetCreative(initial));
+            styleButton(reset, p, false, false);
+            bar.setEnabled(enabled);
+            bar.setProgress((int) Math.round(strength ? effect.strength : effect.spread * 20 - 4));
+            String description = w.creative() + " · " + name;
+            if (Build.VERSION.SDK_INT >= 30) bar.setStateDescription(value);
+            else description += " " + value;
+            bar.setContentDescription(description);
+            tintSeekBar(bar, p, enabled);
+        }
     }
 
     private void applyHalation(double value) {
@@ -1852,7 +1968,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             return;
         }
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation
+                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
         ));
     }
 
@@ -2060,7 +2176,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                                     cur.grain,
                                     compatible.get(which).id,
                                     0,
-                                    cur.seed, cur.halation
+                                    cur.seed, cur.halation, cur.creative
                             ));
                         }
                     }

@@ -122,6 +122,191 @@ public final class SensorSmoke {
         check(!comparison.finish(cancelled, "old", "old") && comparison.selected == null, "selection changed");
     }
 
+    private static final RenderSettings PORTRA = new RenderSettings("statistical",
+            "kodak_portra_400", 0, 0, 0, null, 0, 9);
+
+    private static RenderSettings creative(double strength, double spread) {
+        return PORTRA.withCreative(new WireModels.CreativeHalation(strength, spread));
+    }
+
+    private static int red(BufferedImage image, int x, int y) {
+        return (image.getRGB(x, y) >>> 16) & 255;
+    }
+
+    // Measure added red outside the source relative to a real stock render.
+    // r90 is the radius containing 90% of that signal, ignoring JPEG noise.
+    private static double[] profile(File output, BufferedImage stock) throws Exception {
+        BufferedImage image = ImageIO.read(output);
+        int[] rings = new int[150];
+        int sum = 0, far = 0, clipped = 0;
+        for (int y = 0; y < image.getHeight(); y++) for (int x = 0; x < image.getWidth(); x++) {
+            int r = (int) Math.hypot(x - 512, y - 288);
+            if (r < 12) continue;
+            int sample = red(image, x, y), delta = sample - red(stock, x, y);
+            if (sample == 255) clipped++;
+            if (r >= rings.length) far = Math.max(far, Math.abs(delta));
+            else if (delta > 2) {
+                rings[r] += delta;
+                sum += delta;
+            }
+        }
+        int radius = 0, accumulated = 0;
+        while (accumulated < 0.9 * sum) accumulated += rings[radius++];
+        double signal = mean(image, true) - mean(stock, true);
+        System.out.printf(Locale.ROOT, "%s delta R[12,35] %.2f r90 %d px far max %d clipped %d%n",
+                output.getName(), signal, radius, far, clipped);
+        check(far <= 2 && clipped == 0, "haze or clipping outside lamp");
+        return new double[]{signal, radius};
+    }
+
+    private static void lampProfiles(File lamp) throws Exception {
+        File stockFile = new File(dir, "portra-stock.jpg");
+        String old = PORTRA.toWireRequest().toJson().replace(",\"halation\":1.0", "");
+        check(!old.contains("creativeHalation"), old);
+        WireModels.RenderResult.parseResponse(Native.render(profiles, lamp.getPath(), stockFile.getPath(), old));
+        BufferedImage stock = ImageIO.read(stockFile);
+        // Pinned on the offline x86-64 release host, f59bf39, synthetic night.png.
+        String[] v5 = {
+            "0969f8e21ec86a8c1d357b9801a1ab6890e541a68aa430048714d64eb9f2b920",
+            "fab43b559b0fef983c605899e11712bae90a2793085eeb9efd13927e48d15d7c",
+            "9c5a77c0121fcf5ee76dc052f2943a00d97dc53f1d3121c78439eef73ce8c181",
+            "01cda00f4782dd3f6e0c5234dbc6d8422621c7207d6d999c69b8c1b3d03881a1"
+        };
+        double five = 0;
+        int index = 0;
+        for (double multiplier : new double[]{0, 1, 3.7, 5}) {
+            File file = new File(dir, "legacy-" + multiplier + ".jpg");
+            render(lamp, file, PORTRA.withHalation(multiplier), false, false);
+            if (Boolean.getBoolean("silverfox.checkV5"))
+                check(v5[index].equals(hash(file)), "v5 golden changed at " + multiplier);
+            if (multiplier == 1) check(hash(file).equals(hash(stockFile)), "old JSON changed");
+            if (multiplier == 5) five = profile(file, stock)[0];
+            index++;
+        }
+        double previous = 0, strong = 0;
+        for (int strength : new int[]{0, 25, 60, 100}) {
+            File file = new File(dir, "strength-" + strength + ".jpg");
+            render(lamp, file, creative(strength, 0.45), false, false);
+            strong = profile(file, stock)[0];
+            if (strength == 0) check(hash(file).equals(hash(stockFile)), "zero strength changed stock");
+            else check(strong > previous + 5, "strength did not increase halo");
+            previous = strong;
+        }
+        check(five > 0 && strong > 2 * five && strong > five + 20, "Portra 400 too weak");
+        double lastRadius = 0;
+        for (double spread : new double[]{0.20, 0.45, 0.80, 1.20}) {
+            File file = new File(dir, "spread-" + spread + ".jpg");
+            render(lamp, file, creative(100, spread), false, false);
+            double radius = profile(file, stock)[1];
+            check(radius > lastRadius + 6, "spread did not extend halo");
+            lastRadius = radius;
+        }
+    }
+
+    // The synthetic DNG becomes a horizontal step after active crop and rotation.
+    // Compare widths on film rather than counting pixels on three different grids.
+    private static double rawEdgeWidth(File output, File baseline) throws Exception {
+        BufferedImage image = ImageIO.read(output), stock = ImageIO.read(baseline);
+        int h = image.getHeight(), w = image.getWidth(), far = 0;
+        double sum = 0, moment = 0;
+        for (int y = 0; y < h; y++) for (int x = w / 4; x < 3 * w / 4; x += 8) {
+            int delta = red(image, x, y) - red(stock, x, y);
+            if (y < h / 4 || y >= 3 * h / 4) far = Math.max(far, Math.abs(delta));
+            if (y >= h / 2) continue;
+            double distance = (h / 2 - y - 0.5) * 36.0 / h;
+            double weight = Math.max(0, delta - 2);
+            sum += weight;
+            moment += weight * distance * distance;
+        }
+        double rms = Math.sqrt(moment / sum);
+        System.out.printf(Locale.ROOT, "DNG %dx%d edge RMS %.4f mm far max %d%n", w, h, rms, far);
+        check(far <= 2 && Math.abs(rms - 0.65) < 0.05, "RAW edge width or background");
+        return rms;
+    }
+
+    private static void creativeWorkflow(File[] inputs) throws Exception {
+        WireModels.Catalog catalog = WireModels.Catalog.parseResponse(Native.catalog(profiles));
+        RenderSettings choice = creative(73, 0.65).normalizeForCatalog(catalog);
+        check(choice.newSample().creative.equals(choice.creative), "seed lost optics");
+        check(choice.stockComparison().equals(PORTRA.normalizeForCatalog(catalog)), "stock baseline");
+        for (Strings words : new Strings[]{Strings.EN, Strings.KO})
+            check(words.strengthValue(73).contains("73%") && words.spreadValue(0.65).contains("0.65 mm")
+                    && !words.creativeHelp().isEmpty(), "localized values");
+        for (double bad : new double[]{Double.NaN, Double.POSITIVE_INFINITY, -1, 101}) {
+            try { creative(bad, 0.45); throw new AssertionError("invalid strength"); }
+            catch (IllegalArgumentException expected) {}
+            try { creative(60, bad); throw new AssertionError("invalid spread"); }
+            catch (IllegalArgumentException expected) {}
+        }
+
+        String[][] hashes = new String[inputs.length][2];
+        for (int i = 0; i < inputs.length; i++) {
+            File input = inputs[i];
+            PhotoWorkflow.Session session = new PhotoWorkflow.Session();
+            session.reset(1);
+            session.select(choice);
+            long patch = session.patch.generation;
+            check(!session.patch.settings.toWireRequest().toJson().contains("creativeHalation"), "patch optics");
+            PhotoWorkflow photo = session.photo;
+            PhotoWorkflow.Comparison<File> comparison = new PhotoWorkflow.Comparison<>();
+            long stale = comparison.begin(), latest = comparison.begin();
+            File baseline = new File(dir, i + "-baseline.jpg"), selected = new File(dir, i + "-choice.jpg");
+            render(input, baseline, choice.stockComparison(), false, false);
+            render(input, selected, choice, false, false);
+            check(!comparison.finish(stale, selected, baseline) && comparison.finish(latest, baseline, selected)
+                    && !hash(comparison.stock).equals(hash(comparison.selected)), "comparison ignored creative");
+            check(!photo.previewReady() && !photo.exportable(photo.generation), "comparison became exportable");
+            double previewWidth = i == 1 ? rawEdgeWidth(selected, baseline) : 0;
+            long id = photo.start(false);
+            RenderSettings snapshot = photo.request;
+            File preview = new File(dir, i + "-develop.jpg");
+            WireModels.RenderResult result = render(input, preview, snapshot, false, false);
+            check(result.creative.equals(choice.creative) && hash(preview).equals(hash(selected)), "Develop drift");
+            check(photo.record(id, 0, new Item(input.getName(), Status.PREVIEW, null, "", null, result)), "preview");
+            photo.finish(id, false);
+            System.out.printf(Locale.ROOT, "%s source %dx%d Develop %dx%d strength %.0f spread %.2f%n",
+                    input.getName(), result.sourceWidth, result.sourceHeight, result.width, result.height,
+                    result.creative.strength, result.creative.spread);
+            for (int size = 0; size < 2; size++) {
+                File out = new File(dir, i + "-single-" + size + ".jpg");
+                result = render(input, out, snapshot, true, size == 1);
+                File reference = new File(dir, i + "-stock-" + size + ".jpg");
+                render(input, reference, snapshot.stockComparison(), true, size == 1);
+                if (i == 1) check(Math.abs(rawEdgeWidth(out, reference) / previewWidth - 1) < 0.05,
+                        "RAW spread changed with render size");
+                hashes[i][size] = hash(out);
+                check(!hash(reference).equals(hashes[i][size]), "export ignored creative");
+                check(photo.completePhoto(id, new Item(input.getName(), size == 0 ? Status.READY : Status.REDUCED,
+                        out, "", null, result)) && photo.exportable(id), "single export");
+                jpeg(out, (i == 0 ? 1024 : 768) >> size, (i == 0 ? 576 : 1280) >> size);
+            }
+            session.select(choice.withCreative(new WireModels.CreativeHalation(74, 0.65)));
+            check(!photo.exportable(id) && photo.generation != id && snapshot.creative.strength == 73, "strength stale");
+            id = photo.generation;
+            session.select(choice.withCreative(new WireModels.CreativeHalation(74, 0.70)));
+            check(photo.generation != id && session.patch.generation == patch, "spread cache identity");
+            long cancelled = comparison.begin();
+            comparison.clear();
+            check(!comparison.finish(cancelled, baseline, selected), "cancelled comparison");
+        }
+        for (int size = 0; size < 2; size++) {
+            PhotoWorkflow batch = new PhotoWorkflow();
+            batch.reset(inputs.length);
+            batch.edit(choice);
+            long id = batch.start(false);
+            for (int i = 0; i < inputs.length; i++) {
+                File out = new File(dir, i + "-batch-" + size + ".jpg");
+                WireModels.RenderResult result = render(inputs[i], out, batch.request, true, size == 1);
+                check(hashes[i][size].equals(hash(out)), "batch differs from single");
+                check(batch.record(id, i, new Item(inputs[i].getName(), size == 0 ? Status.READY : Status.REDUCED,
+                        out, "", null, result)), "batch item");
+                System.out.println(inputs[i].getName() + " batch = single " + result.width + "x" + result.height);
+            }
+            batch.finish(id, false);
+            check(batch.exportable(id) && batch.successes() == inputs.length, "batch incomplete");
+        }
+    }
+
     private static void streamCap() throws Exception {
         InputStream huge = new InputStream() {
             public int read() { return 0; }
@@ -179,6 +364,14 @@ public final class SensorSmoke {
         File fixtures = new File(args[1]), sony = new File(args[2]);
         dir = new File(args[3]);
         check(dir.mkdirs() || dir.isDirectory(), "scratch directory");
+        if ("--synthetic".equals(args[2])) {
+            File lamp = new File(fixtures, "night.png");
+            halation(lamp);
+            lampProfiles(lamp);
+            creativeWorkflow(new File[]{lamp, new File(fixtures, "rotated.dng")});
+            System.out.println("SensorSmoke synthetic passed");
+            return;
+        }
         check(A7.equals(hash(sony)), "unexpected ARW");
         streamCap();
         File lamp = new File(fixtures, "night.png");

@@ -8,6 +8,7 @@ final class RenderSettings {
     public final int development;
     public final double ev;
     public final double grain, halation;
+    final WireModels.CreativeHalation creative;
     public final String printId;
     public final int grade;
     public final int seed;
@@ -27,6 +28,12 @@ final class RenderSettings {
 
     RenderSettings(String mode, String filmId, int development, double ev, double grain,
                    String printId, int grade, int seed, double halation) {
+        this(mode, filmId, development, ev, grain, printId, grade, seed, halation, null);
+    }
+
+    RenderSettings(String mode, String filmId, int development, double ev, double grain,
+                   String printId, int grade, int seed, double halation, WireModels.CreativeHalation creative) {
+        this.creative = creative;
         this.halation = clamp(halation, 0, 5, 1);
         this.mode = WireModels.MODE_CRYSTAL.equals(mode)
                 ? WireModels.MODE_CRYSTAL
@@ -54,23 +61,31 @@ final class RenderSettings {
     }
 
     RenderSettings withMode(String tab) {
-        return new RenderSettings(tab, filmId, development, ev, grain, printId, grade, seed, halation);
+        return new RenderSettings(tab, filmId, development, ev, grain, printId, grade, seed, halation, creative);
     }
 
     RenderSettings withHalation(double value) {
-        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, seed, value);
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, seed, value, creative);
+    }
+
+    RenderSettings withCreative(WireModels.CreativeHalation effect) {
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, seed, halation, effect);
+    }
+
+    RenderSettings stockComparison() {
+        return withHalation(1).withCreative(null);
     }
 
     RenderSettings newSample() {
         int next = seed == Integer.MAX_VALUE || seed == -1 ? 1 : seed + 1;
-        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, next, halation);
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, next, halation, creative);
     }
 
     // Photo grain and halation have no effect on the physical crystal simulation.
     boolean sameRender(RenderSettings other) {
         if (!WireModels.MODE_CRYSTAL.equals(mode)) return equals(other);
         return other != null && equals(new RenderSettings(other.mode, other.filmId, other.development,
-                other.ev, grain, other.printId, other.grade, other.seed, halation));
+                other.ev, grain, other.printId, other.grade, other.seed, halation, creative));
     }
 
     public RenderSettings normalizeForCatalog(WireModels.Catalog catalog) {
@@ -90,11 +105,11 @@ final class RenderSettings {
                 resolvedGrade = grade;
             }
         }
-        return new RenderSettings(mode, film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed, halation);
+        return new RenderSettings(mode, film.id, dev, ev, grain, resolvedPrint, resolvedGrade, seed, halation, creative);
     }
 
     public WireModels.RenderRequest toWireRequest() {
-        return new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed, halation);
+        return new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed, halation, creative);
     }
 
     private static double clamp(double v, double lo, double hi, double def) {
@@ -123,6 +138,7 @@ final class RenderSettings {
                 && Double.compare(ev, other.ev) == 0
                 && Double.compare(grain, other.grain) == 0
                 && Double.compare(halation, other.halation) == 0
+                && Objects.equals(creative, other.creative)
                 && grade == other.grade
                 && seed == other.seed
                 && Objects.equals(mode, other.mode)
@@ -139,6 +155,7 @@ final class RenderSettings {
                 Double.valueOf(ev),
                 Double.valueOf(grain),
                 Double.valueOf(halation),
+                creative,
                 printId,
                 Integer.valueOf(grade),
                 Integer.valueOf(seed)

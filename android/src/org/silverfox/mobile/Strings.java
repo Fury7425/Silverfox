@@ -469,6 +469,7 @@ public final class Strings {
                         .append(r.sourceWidth).append("×").append(r.sourceHeight).append(")");
             }
         }
+        if (r.creative != null) sb.append(" · ").append(creativeSummary(r.creative));
         if (r.effectivePrint != null && catalog != null) {
             WireModels.PrintInfo p = catalog.findPrint(r.effectivePrint);
             if (p != null) {
@@ -538,6 +539,21 @@ public final class Strings {
         return ko ? "0배는 끄기, 1배는 필름 기본값입니다. 최대 5배까지 조절할 수 있으며 밝은 부분의 번짐은 필름과 장면에 따라 다릅니다."
                 : "0× off · 1× stock · up to 5×. Glow around bright areas varies with the film and scene.";
     }
+    String creative() { return ko ? "크리에이티브 할레이션" : "Creative Halation"; }
+    String creativeSummary(WireModels.CreativeHalation effect) {
+        return creative() + " " + strengthValue(effect.strength) + " · " + spreadValue(effect.spread);
+    }
+    String creativeHelp() {
+        return ko ? "현상 전용 예술 효과로, 실제 필름 특성과 다릅니다. 위 설정에 빛 번짐을 더합니다. 강도는 밝기, 확산은 필름 위 번짐 폭입니다. 값을 누르면 초기화됩니다."
+                : "Develop only. This artistic glow goes beyond the film profile. Strength adds light to the setting above. Spread sets its reach on film. Tap a value to reset.";
+    }
+    String strength() { return ko ? "강도" : "Strength"; }
+    String spread() { return ko ? "확산" : "Spread"; }
+    String strengthValue(double percent) {
+        return String.format(Locale.US, "%.0f%%", percent) + (percent == 100 ? (ko ? " · 강하게" : " · Strong") : "");
+    }
+    String spreadValue(double mm) { return String.format(Locale.US, "%.2f mm", mm); }
+    String resetCreative(String value) { return ko ? value + "로 초기화" : "Reset to " + value; }
     String comparisonAction(boolean open) {
         if (open) return ko ? "할레이션 미리보기 닫기" : "Close halation preview";
         return ko ? "할레이션 미리보기" : "Halation preview";

@@ -34,6 +34,7 @@ final class PhotoRender {
                     settings.toWireRequest().toJson(photo, smallerRaw), progress);
             WireModels.RenderResult result = WireModels.RenderResult.parseResponse(raw);
             if (!settings.mode.equals(result.mode) || !settings.filmId.equals(result.film)
+                    || !java.util.Objects.equals(patch ? null : settings.creative, result.creative)
                     || (smallerRaw ? !plan.validSample(factor, result.sourceWidth, result.sourceHeight)
                         : result.sourceWidth != actual.orientedWidth() || result.sourceHeight != actual.orientedHeight())
                     || (!photo && !patch && Math.max(result.width, result.height) > 1024)

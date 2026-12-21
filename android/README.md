@@ -36,7 +36,11 @@ Large previews bin Bayer samples before RGB conversion, with the sampling factor
 
 Move **Halation** from 0× (off) through 1× (stock) to 5× in 0.1× steps. Glow depends on the stock and the scene. On a single photo the slider opens **Halation preview** after a 320 ms pause. Hold the sampled image for the stock comparison. Both renders use the same source, settings and seed except for halation. Moving the slider, changing tabs or sources, starting another operation or closing the comparison invalidates late frames. A previously developed view stays labelled until you Develop again. The comparison never becomes a saveable result.
 
-The optional v1 JSON field `halation` defaults to 1.0 and accepts finite values from 0 through 5. The selected value is part of photo cache identity and the immutable batch, Develop and export requests. Crystal patches always use 1× and retain their own cache. For RAW only, `smallerRaw: true` with `fullResolution: true` requests the complete explicitly reduced sensor grid.
+**Creative Halation** is an artistic option for Develop, off by default. It adds a second exposure to the setting above. For a strong lamp halo, keep Halation at 1×, enable Creative, and set Strength to 100% with Spread at 0.45 mm. Strength runs from 0 to 100% in 1% steps and defaults to 60%. Spread runs from 0.20 to 1.20 mm in 0.05 mm steps and defaults to 0.45 mm. Tap either value to reset it. Switching Creative off removes the extra exposure and resets both values. **Back to the real film** restores 1× and switches Creative off. Hold the comparison to see 1× with Creative off.
+
+The extra pass works per emulsion layer before development. It averages light above a soft highlight threshold, blurs it with a normalized mirrored Gaussian approximation, and adds only the positive difference from the local highlight level. A soft shoulder limits the returned light. Each layer takes its relative weight from the film profile. A uniform field receives no extra exposure. The artistic spill adds energy around highlights, so the overall image integral can increase. Spread is the blur sigma in film millimetres on a 36 mm frame. Highlight isolation precedes area reduction to a grid of at most 1024 × 1024 samples. Bilinear interpolation maps the result back to pixel centres. The grid and two transposes together take at most 12 MiB plus small row buffers after each layer's stock FFT is released. Spread never increases the FFT dimensions.
+
+The optional v1 JSON field `halation` defaults to 1.0 and accepts finite values from 0 through 5. Omit `creativeHalation` for legacy output. The optional object `"creativeHalation":{"strength":60,"spread":0.45}` requires both finite numbers within the slider bounds. Null, arrays, extra keys and creative settings on crystal requests are invalid. A successful creative photo result echoes this object. Both controls and the stock multiplier are part of photo cache identity and the immutable batch, Develop and export requests. Crystal patches always use 1× and retain their own cache. For RAW only, `smallerRaw: true` with `fullResolution: true` requests the complete explicitly reduced sensor grid.
 
 ### Batches
 
@@ -92,7 +96,20 @@ java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_T
 javac --release 8 -cp "$ANDROID_SDK_ROOT/platforms/android-35/android.jar" -d android/build/check "$J"/*.java
 ```
 
-For v5 use a scratch directory outside the checkout, Python with Pillow and the local CC0 Raw.pixls.us item 2414. Set `ARW` to that file. The harness verifies its pinned SHA-256 before reading any sensor data. It checks JPEG readback, v1 byte equality, comparison generations, source hashes, unsupported TIFF and damaged DNG rejection, both export sizes and a mixed batch ZIP.
+Run the Creative checks with generated PNG and Bayer DNG inputs only. The optional `silverfox.checkV5` flag checks release JPEG hashes captured at `f59bf39` on x86-64 Linux with Rust 1.95.0. Omit the flag on other architectures where FFT rounding may differ.
+
+```bash
+work=$(mktemp -d)
+export RAYON_NUM_THREADS=2
+cargo +1.95.0 test --offline --locked --release -p silverfox-core --lib creative -- --test-threads=1 --nocapture
+cargo +1.95.0 test --offline --locked --release -p silverfox-core --test engine -- creative one_shot_export --test-threads=1 --nocapture
+python3 android/tests/sensor_fixtures.py "$work/inputs"
+javac --release 8 -cp android/build/workflow -d android/build/workflow android/tests/SensorSmoke.java
+java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Dsilverfox.checkV5=true -Djava.library.path="$CARGO_TARGET_DIR/release" \
+  -cp android/build/workflow org.silverfox.mobile.SensorSmoke profiles "$work/inputs" --synthetic "$work/results"
+```
+
+For the separate Sony sensor test use a scratch directory outside the checkout, Python with Pillow and the local CC0 Raw.pixls.us item 2414. Set `ARW` to that file. The harness verifies its pinned SHA-256 before reading any sensor data. It checks JPEG readback, v1 byte equality, comparison generations, source hashes, unsupported TIFF and damaged DNG rejection, both export sizes and a mixed batch ZIP.
 
 ```bash
 work=$(mktemp -d)
@@ -125,7 +142,7 @@ java -Djava.library.path=target/release -cp /tmp/sf-host HostPreviewApp profiles
 
 ## Scope and limits
 
-The `org.silverfox.mobile` app (version code 5, version 0.5.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW has the separate limits above. Android samples JPEG/PNG preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
+The `org.silverfox.mobile` app (version code 6, version 0.6.0) accepts JPEG and opaque static PNG files up to 64 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW has the separate limits above. Android samples JPEG/PNG preview inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
 
 The mobile bridge checks metadata before decoder construction. It limits JPEG ICC segments to 4 MiB in total. PNG profiles and compressed text share a 4 MiB decompressed budget, with at most 1024 ancillary chunks per PNG. Accepted color profiles pass through unchanged to the decoder.
 

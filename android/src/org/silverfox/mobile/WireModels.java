@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Immutable wire-protocol v1 models shared between Android and host JVM tools.
@@ -363,12 +364,51 @@ public final class WireModels {
         }
     }
 
+    /** Absent for stock optics. Strength is percent, spread is sigma in film mm. */
+    public static final class CreativeHalation {
+        static final CreativeHalation DEFAULT = new CreativeHalation(60, 0.45);
+        public final double strength, spread;
+
+        public CreativeHalation(double strength, double spread) {
+            if (!(strength >= 0 && strength <= 100 && spread >= 0.20 && spread <= 1.20))
+                throw new IllegalArgumentException("Invalid creative halation");
+            this.strength = strength == 0 ? 0 : strength;
+            this.spread = spread;
+        }
+
+        @Override public boolean equals(Object obj) {
+            if (!(obj instanceof CreativeHalation)) return false;
+            CreativeHalation other = (CreativeHalation) obj;
+            return strength == other.strength && spread == other.spread;
+        }
+
+        @Override public int hashCode() { return Objects.hash(strength, spread); }
+
+        private Map<String, Object> fields() {
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("strength", strength);
+            fields.put("spread", spread);
+            return fields;
+        }
+
+        private static CreativeHalation parse(Map<String, Object> root) {
+            if (!root.containsKey("creativeHalation")) return null;
+            Map<String, Object> fields = Json.asObject(root.get("creativeHalation"), "creativeHalation");
+            try {
+                return new CreativeHalation(Json.reqDouble(fields, "strength"), Json.reqDouble(fields, "spread"));
+            } catch (IllegalArgumentException e) {
+                throw new Json.JsonException(e.getMessage());
+            }
+        }
+    }
+
     public static final class RenderRequest {
         public final String mode;
         public final String film;
         public final int development;
         public final double ev;
         public final double grain, halation;
+        public final CreativeHalation creative;
         public final String printId;
         public final int grade;
         public final int seed;
@@ -388,6 +428,12 @@ public final class WireModels {
 
         RenderRequest(String mode, String film, int development, double ev, double grain,
                       String printId, int grade, int seed, double halation) {
+            this(mode, film, development, ev, grain, printId, grade, seed, halation, null);
+        }
+
+        RenderRequest(String mode, String film, int development, double ev, double grain,
+                      String printId, int grade, int seed, double halation, CreativeHalation creative) {
+            this.creative = MODE_CRYSTAL.equals(mode) ? null : creative;
             this.halation = clampFinite(halation, 0, 5, 1);
             if (!MODE_STATISTICAL.equals(mode) && !MODE_CRYSTAL.equals(mode)) {
                 throw new IllegalArgumentException("Invalid render mode: " + mode);
@@ -429,6 +475,7 @@ public final class WireModels {
             m.put("ev", Double.valueOf(ev));
             m.put("grain", Double.valueOf(grain));
             m.put("halation", MODE_CRYSTAL.equals(mode) ? 1.0 : halation);
+            if (creative != null) m.put("creativeHalation", creative.fields());
             if (smallerRaw) m.put("smallerRaw", true);
             m.put("print", printId);
             m.put("grade", Integer.valueOf(grade));
@@ -450,6 +497,7 @@ public final class WireModels {
         public final double[] areaMm;
         public final Double crystalCount;
         public final double elapsedMs;
+        public final CreativeHalation creative;
 
         public RenderResult(
                 String mode,
@@ -465,6 +513,14 @@ public final class WireModels {
                 Double crystalCount,
                 double elapsedMs
         ) {
+            this(mode, width, height, sourceWidth, sourceHeight, workingWidth, workingHeight,
+                    film, effectivePrint, areaMm, crystalCount, elapsedMs, null);
+        }
+
+        private RenderResult(String mode, int width, int height, int sourceWidth, int sourceHeight,
+                             int workingWidth, int workingHeight, String film, String effectivePrint,
+                             double[] areaMm, Double crystalCount, double elapsedMs, CreativeHalation creative) {
+            this.creative = creative;
             this.mode = mode;
             this.width = width;
             this.height = height;
@@ -494,7 +550,8 @@ public final class WireModels {
                         Json.optString(root, "effectivePrint"),
                         Json.optDoubleArray(root, "areaMm"),
                         Json.optDouble(root, "crystalCount"),
-                        Json.reqDouble(root, "elapsedMs")
+                        Json.reqDouble(root, "elapsedMs"),
+                        CreativeHalation.parse(root)
                 );
             } catch (Json.JsonException e) {
                 throw new WireException("invalid_render_result", e.getMessage());

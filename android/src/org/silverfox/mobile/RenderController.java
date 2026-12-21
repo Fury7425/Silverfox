@@ -233,9 +233,10 @@ public final class RenderController {
     private void compare(long id, RenderSettings settings, File source, PhotoPlan header) {
         synchronized (this) { if (!comparison.active(id)) return; }
         try {
-            Bitmap stock = comparisonFrame(settings.withHalation(1), source, header);
+            RenderSettings baseline = settings.stockComparison();
+            Bitmap stock = comparisonFrame(baseline, source, header);
             synchronized (this) { if (!comparison.active(id)) return; }
-            Bitmap selected = settings.halation == 1 ? stock : comparisonFrame(settings, source, header);
+            Bitmap selected = settings.equals(baseline) ? stock : comparisonFrame(settings, source, header);
             synchronized (this) {
                 if (comparison.finish(id, stock, selected)) publish();
             }
@@ -421,13 +422,14 @@ public final class RenderController {
             return;
         }
         RenderSettings next = settings.normalizeForCatalog(catalog);
+        if (run.settings.equals(next)) return;
         boolean tabOnly = run.settings.withMode(next.mode).equals(next);
         if (!tabOnly && (busy == BusyState.IMPORTING_PHOTO || session.locked())) {
             publish();
             return;
         }
         boolean halationEdit = run == session.photo && !tabOnly
-                && run.settings.withHalation(next.halation).equals(next);
+                && run.settings.stockComparison().equals(next.stockComparison());
         clearComparison();
         PhotoWorkflow active = session.active();
         for (PhotoWorkflow slot : new PhotoWorkflow[]{session.photo, session.patch}) {

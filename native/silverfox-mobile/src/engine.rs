@@ -152,6 +152,7 @@ pub fn render_impl(
                 frame_mm: FRAME_MM,
                 grain: req.grain,
                 halation: if req.mode == RenderMode::Crystal { 1.0 } else { req.halation },
+                creative_halation: req.creative_halation,
                 print: effective_print.clone(),
                 grade: req.grade,
                 seed: req.seed as u32,
@@ -242,6 +243,7 @@ pub fn render_impl(
         effective_print,
         area_mm,
         crystal_count,
+        creative_halation: req.creative_halation,
         elapsed_ms: started.elapsed().as_millis() as u64,
     };
     serde_json::to_string(&resp)

@@ -1042,3 +1042,49 @@ fn seed_changes_crystal_realization_even_with_grain_off() {
     assert!(patch == run("crystal", 2.0, 1));
     assert!(patch != run("crystal", 0.0, 2));
 }
+
+#[test]
+fn creative_photo_matches_exact_core_settings_in_preview_and_export() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("lamp.png");
+    let output = tmp.path().join("develop.jpg");
+    let photo = RgbImage::from_fn(1301, 255, |x, y| {
+        if x.abs_diff(640).pow(2) + y.abs_diff(125).pow(2) < 18 * 18 {
+            Rgb([255, 251, 237])
+        } else {
+            Rgb([8, 10, 12])
+        }
+    });
+    fs::write(&input, encode_png_rgb(&photo)).unwrap();
+    let profiles = real_profiles_dir();
+    let lib = Library::load(&profiles);
+    let mut req = json!({
+        "v": 1, "mode": "statistical", "film": "kodak_portra_400", "development": 0,
+        "ev": 0.25, "grain": 0.3, "halation": 2.7, "print": null, "grade": 0, "seed": 19,
+        "creativeHalation": { "strength": 73.5, "spread": 0.65 }
+    });
+    let params = Params {
+        film: "kodak_portra_400".into(), print: Some("generic_lab_scan".into()),
+        recover: 1.0, grain: 0.3, ev: 0.25, seed: 19, halation: 2.7,
+        creative_halation: Some(silverfox_core::halo::CreativeHalation { strength: 73.5, spread: 0.65 }),
+        ..Params::default()
+    };
+    for full in [false, true] {
+        req["fullResolution"] = json!(full);
+        let response = parse_json(&render(&profiles, &input, &output, &req.to_string()).unwrap());
+        let mut source = Photo::load(&input).unwrap();
+        if !full { source = source.resized(1024); }
+        assert_eq!(response["creativeHalation"], req["creativeHalation"]);
+        assert_eq!(response["sourceWidth"], 1301);
+        assert_eq!(response["width"], source.w);
+        assert_eq!(response["workingHeight"], source.h);
+        let frame = Renderer::new().render(&lib, source.view(), &params, Space::Srgb).unwrap();
+        let actual = fs::read(&output).unwrap();
+        assert!(actual == export::jpeg(&frame, Space::Srgb, 95).unwrap());
+        println!("creative full={full} {response} JPEG bytes {}", actual.len());
+        req["creativeHalation"] = Value::Null;
+        assert_error_code(render(&profiles, &input, &output, &req.to_string()), "BAD_REQUEST");
+        assert!(actual == fs::read(&output).unwrap());
+        req["creativeHalation"] = response["creativeHalation"].clone();
+    }
+}

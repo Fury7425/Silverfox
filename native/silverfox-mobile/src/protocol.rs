@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use silverfox_core::halo::CreativeHalation;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -188,6 +189,8 @@ pub struct RenderRequest {
     pub grain: f64,
     #[serde(default = "stock_halation")]
     pub halation: f64,
+    #[serde(default, rename = "creativeHalation", deserialize_with = "creative_object")]
+    pub creative_halation: Option<CreativeHalation>,
     /// Explicit smaller sensor export. Finished pictures are sampled by Android.
     #[serde(default, rename = "smallerRaw")]
     pub smaller_raw: bool,
@@ -200,6 +203,24 @@ pub struct RenderRequest {
     pub full_resolution: bool,
 }
 
+// Only omission disables the effect. Reject null, positional arrays and
+// duplicate keys instead of silently accepting ambiguous settings.
+fn creative_object<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<CreativeHalation>, D::Error> {
+    struct Object;
+    impl<'de> serde::de::Visitor<'de> for Object {
+        type Value = CreativeHalation;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a creative halation object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            CreativeHalation::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Object).map(Some)
+}
+
 fn stock_halation() -> f64 { 1.0 }
 
 impl RenderRequest {
@@ -209,6 +230,10 @@ impl RenderRequest {
                 ErrorCode::BadRequest,
                 "request JSON exceeds maximum allowed size",
             ));
+        }
+        // Serde also accepts positional sequences for structs. Require named fields.
+        if !raw.trim_start().starts_with('{') {
+            return Err(EngineError::new(ErrorCode::BadRequest, "render request must be a JSON object"));
         }
         let req: RenderRequest = serde_json::from_str(raw).map_err(|_| {
             EngineError::new(
@@ -253,6 +278,12 @@ impl RenderRequest {
         }
         if !self.halation.is_finite() || !(0.0..=5.0).contains(&self.halation) {
             return Err(EngineError::new(ErrorCode::BadRequest, "halation must be finite in [0, 5]"));
+        }
+        if let Some(effect) = self.creative_halation {
+            if self.mode != RenderMode::Statistical || !effect.valid() {
+                return Err(EngineError::new(ErrorCode::BadRequest,
+                    "creativeHalation requires a photo, strength in [0, 100] and spread in [0.20, 1.20] mm"));
+            }
         }
         if self.smaller_raw && !self.full_resolution {
             return Err(EngineError::new(ErrorCode::BadRequest, "smallerRaw requires a photo export"));
@@ -320,5 +351,54 @@ pub struct RenderResponse {
     pub effective_print: Option<String>,
     pub area_mm: Option<[f64; 4]>,
     pub crystal_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creative_halation: Option<CreativeHalation>,
     pub elapsed_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_request_rejects_positional_fields() {
+        let raw = r#"  [1,"statistical","kodak_portra_400",0,0,0,1,{"strength":60,"spread":0.45},false,null,0,9,false]"#;
+        assert_eq!(RenderRequest::parse(raw).unwrap_err().code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn creative_halation_is_explicit_and_strict() {
+        let base = r#"{"v":1,"mode":"statistical","film":"kodak_portra_400","development":0,"ev":0,"grain":0,"print":null,"grade":0,"seed":9"#;
+        let parse = |value: &str| RenderRequest::parse(&format!(r#"{base},"creativeHalation":{value}}}"#));
+        let old = RenderRequest::parse(&format!("{base}}}")).unwrap();
+        assert_eq!(old.halation, 1.0);
+        assert!(old.creative_halation.is_none());
+        for value in ["null", "false", "{}", "[60,0.45]", r#"{"strength":60}"#, r#"{"spread":0.3}"#,
+            r#"{"strength":30,"spread":0.5,"x":1}"#, r#"{"strength":30,"strength":60,"spread":0.5}"#] {
+            assert_eq!(parse(value).unwrap_err().code, ErrorCode::BadRequest, "{value}");
+        }
+        for bad in ["null", "NaN", "Infinity", "-1", "1e999", "false", r#""1""#, "100.01"] {
+            for value in [format!(r#"{{"strength":{bad},"spread":0.45}}"#),
+                          format!(r#"{{"strength":60,"spread":{bad}}}"#)] {
+                assert_eq!(parse(&value).unwrap_err().code, ErrorCode::BadRequest, "{value}");
+            }
+        }
+        for spread in [0.19, 1.201] {
+            assert!(parse(&format!(r#"{{"strength":60,"spread":{spread}}}"#)).is_err());
+        }
+        for strength in [0.0, 37.5, 100.0] {
+            for step in 0..=20 {
+                let spread = (20 + step * 5) as f64 / 100.0;
+                let raw = format!(r#"{{"strength":{strength},"spread":{spread}}}"#);
+                let mut req = parse(&raw).unwrap();
+                assert_eq!(req.creative_halation.unwrap(), CreativeHalation { strength, spread });
+                req.mode = RenderMode::Crystal;
+                assert!(req.validate_static().is_err());
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(!CreativeHalation { strength: bad, spread: 0.45 }.valid());
+            assert!(!CreativeHalation { strength: 60.0, spread: bad }.valid());
+        }
+    }
 }
