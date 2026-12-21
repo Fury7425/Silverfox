@@ -2,12 +2,15 @@ package org.silverfox.mobile;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Keep the serial render worker interruptible even when a provider ignores cancellation. */
 final class PhotoImport {
@@ -18,6 +21,7 @@ final class PhotoImport {
     // Process-wide bounds also apply across Activity replacements. Leave room for a fresh
     // import alongside a stuck one. Never queue new imports behind unresponsive providers.
     private static final ThreadPoolExecutor READS = pool("photo-read");
+    private static final ThreadPoolExecutor NAMES = pool("saved-name");
     private static final ThreadPoolExecutor CLOSES = pool("photo-cancel");
 
     private static ThreadPoolExecutor pool(String name) {
@@ -26,6 +30,24 @@ final class PhotoImport {
             thread.setDaemon(true);
             return thread;
         });
+    }
+
+    // A slow or inaccessible display name must never block the worker indefinitely
+    // or turn a completed write into an export failure.
+    static String optionalName(Callable<String> query) {
+        Future<String> result = null;
+        try {
+            result = NAMES.submit(query);
+            String name = result.get(1, TimeUnit.SECONDS);
+            return name == null || name.trim().isEmpty() ? null : name;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException | RuntimeException ignored) {
+            // Some providers grant write access only.
+        } finally {
+            if (result != null) result.cancel(true);
+        }
+        return null;
     }
 
     private volatile Closeable handle;

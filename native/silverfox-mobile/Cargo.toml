@@ -13,6 +13,7 @@ name = "silverfox-mobile-cli"
 path = "src/bin/cli.rs"
 
 [dependencies]
+fdeflate = "0.3.7"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jni = "=0.22.5"
 rayon = "1"

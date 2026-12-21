@@ -129,13 +129,17 @@ pub fn render_impl(
     };
 
     validate_output_path(output)?;
+    // Reject aliases as well. An atomic rename over the source still destroys it.
+    if output.exists() && fs::canonicalize(input).ok() == fs::canonicalize(output).ok() {
+        return Err(EngineError::new(ErrorCode::Write, "output must differ from input"));
+    }
 
     let _guard = RENDER_GATE.lock().unwrap_or_else(|e| e.into_inner());
     let pool = render_pool()?;
 
     let (frame, loaded_source_w, loaded_source_h, working_w, working_h, area_mm, crystal_count) =
         pool.install(|| -> Result<_, EngineError> {
-            let loaded = load_bounded_photo(input)?;
+            let loaded = load_bounded_photo(input, req.full_resolution)?;
             let working_w = loaded.working.w;
             let working_h = loaded.working.h;
             let view = loaded.working.view();

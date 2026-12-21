@@ -238,7 +238,7 @@ public final class Strings {
     public static final Strings EN = new Strings(
             false,
             "Silverfox",
-            "Choose photos",
+            "Choose photo",
             "Save",
             "Sources & About",
             "한국어",
@@ -249,23 +249,23 @@ public final class Strings {
             "Retry",
             "Close",
             "Your photo, on film",
-            "Choose one or more JPEG or PNG photos (20 MiB each). Set the film, then tap Develop.",
+            "Choose one or more JPEG or PNG photos (up to 20 MiB each), then set the film.",
             "No photo",
             "Verifying film data…",
             "Reading photo…",
-            "Developing photo (up to 1024 px)…",
+            "Developing photo…",
             "Developing single crystals (central 1 mm, 4 µm/px)…",
-            "Saving photo…",
+            "Preparing to save…",
             "Cancelled.",
             "Saved: ",
             "The file could not be saved",
-            "Develop a photo first before saving.",
+            "Develop a photo or render a crystal patch first.",
             "Develop",
             "Full frame simulation, up to 1024 px on the long side.",
-            "Inspect crystals",
+            "Inspect Crystals",
             "Central 1 mm patch developed crystal by crystal at 4 µm/px.",
             "Centre box marks the 1 mm patch inspected in crystal mode.",
-            "Central 1 × 1 mm crop only · 4 µm/px.",
+            "Central 1 × 1 mm patch · 4 µm/px.",
             "Camera",
             "Film",
             "Print",
@@ -279,7 +279,7 @@ public final class Strings {
             "The crystals that form the picture. 1.0 is the real film.",
             "Grain strength is disabled in Inspect crystals mode — every crystal is developed physically.",
             "Grain sample",
-            "Another piece of the same film with a different crystal layout.",
+            "Changes the seed for your next render.",
             "New sample",
             "Print on",
             "The paper, print film or scanner that receives the negative.",
@@ -321,23 +321,23 @@ public final class Strings {
             "다시 시도",
             "닫기",
             "내 사진을 필름으로",
-            "JPEG 또는 PNG 사진을 하나 이상 선택한 뒤 (각 20 MiB 이하) 필름을 설정하고 현상을 누르세요.",
+            "JPEG 또는 PNG 사진을 한 장 이상 선택한 뒤(각 20 MiB 이하) 필름을 설정하세요.",
             "사진 없음",
             "필름 데이터 확인 중…",
             "사진 읽는 중…",
-            "사진 현상 중 (최대 1024 px)…",
+            "사진 현상 중…",
             "결정 하나하나 현상 중 (중앙 1 mm, 4 µm/px)…",
-            "사진 저장 중…",
+            "저장 준비 중…",
             "취소했습니다.",
             "저장했습니다: ",
             "파일을 저장할 수 없습니다",
-            "저장하기 전에 먼저 사진을 현상하세요.",
+            "사진을 현상하거나 결정 패치를 먼저 만드세요.",
             "현상",
             "전체 프레임 시뮬레이션, 긴 변 최대 1024 px.",
             "결정 확대",
             "중앙 1 mm 영역을 4 µm/px로 결정 하나하나 현상합니다.",
             "중앙의 사각형은 결정 확대 모드에서 확인하는 1 mm 영역입니다.",
-            "중앙 1 × 1 mm만 잘라낸 사진 · 픽셀당 4 µm.",
+            "중앙 1 × 1 mm 패치 · 픽셀당 4 µm.",
             "카메라",
             "필름",
             "인화",
@@ -351,7 +351,7 @@ public final class Strings {
             "상을 만드는 은염 결정입니다. 1.0이 실제 필름입니다.",
             "결정 확대 모드에서는 입자 강도가 비활성화됩니다. 모든 은염 결정을 물리적으로 현상합니다.",
             "입자 샘플",
-            "같은 필름의 다른 조각으로, 결정 배치가 달라집니다.",
+            "다음 현상에 사용할 시드를 바꿉니다.",
             "다른 조각",
             "출력",
             "네거티브를 옮길 인화지, 프린트 필름 또는 스캐너입니다.",
@@ -476,25 +476,72 @@ public final class Strings {
     }
 
     String review() { return ko ? "결과 보기" : "Review results"; }
-    String saved() { return ko ? "저장했습니다" : "Saved"; }
-    String saveZip() { return ko ? "ZIP 저장" : "Save ZIP"; }
+    String saved(String name) {
+        return name == null ? (ko ? "저장했습니다" : "Saved") : savedPrefix + name;
+    }
+    String workflow(boolean patch, boolean batch, String saveLabel) {
+        String picker = ko ? "Android 파일 선택기에서 폴더를 선택하고 저장을 누르세요."
+                : "choose a folder and tap Save in Android’s picker.";
+        String steps = process(patch, batch) + " → " + saveLabel + " → " + picker;
+        if (batch) {
+            String contents = patch
+                    ? (ko ? "패치 ZIP에는 생성에 성공한 패치 JPEG만 포함됩니다. 보관은 파일을 저장하지 않습니다."
+                          : "The patch ZIP includes only successfully rendered patch JPEGs. Keep Patches doesn’t save a file.")
+                    : (ko ? "사진 ZIP에는 현상에 성공한 사진 JPEG만 포함됩니다. 패치는 별도 ZIP으로 저장하세요."
+                          : "The photo ZIP includes only successfully developed photo JPEGs. Save patches in a separate ZIP.");
+            return steps + "\n" + contents;
+        }
+        if (patch) return (ko ? "선택 사항 · " : "Optional · ") + steps + (ko
+                ? "\n패치 보관은 이 세션에서만 유지되며 파일로 저장되지 않습니다."
+                : "\nKeep Patch marks it for this session. It doesn’t save a file.");
+        return openPhoto + " → " + steps + (ko
+                ? "\n사진 현상 결과는 미리보기이며 자동 저장되지 않습니다. 결정 패치는 선택 사항입니다."
+                : "\nDevelop shows a preview. It doesn’t save a file. Crystal patches are optional.");
+    }
+    String sizeChoice() { return ko ? "저장할 크기 선택" : "Choose export size"; }
+    String smallOnly(int width, int height) {
+        String size = width + " × " + height;
+        return ko ? "지금은 원본 해상도로 현상할 메모리가 부족합니다. 준비된 " + size + " 사진을 저장할까요?"
+                : "There isn’t enough memory for full resolution right now. Save the cached " + size + " photo?";
+    }
+    String cacheLost() {
+        return ko ? "캐시된 결과가 없거나 손상되었습니다. 나머지 재시도를 눌러 다시 만드세요."
+                : "A cached result is missing or damaged. Tap Retry remaining to render it again.";
+    }
+    String sampleInfo() { return ko ? "다른 조각이란?" : "What does New sample change?"; }
+    String sampleExplanation() {
+        return ko ? "다른 조각은 시드만 바꿉니다. 필름, 설정과 입자 강도는 그대로입니다. 다음 현상 시 입자 무늬가 달라집니다. 강도가 0이거나 입자 데이터가 없으면 차이가 없습니다. 결정 패치에서는 강도와 무관하게 각 셀의 결정 수가 달라집니다."
+                : "New sample changes only the seed. Film, settings and grain strength stay the same. Tap Develop to see a new grain pattern. At zero strength or without grain data, the photo stays the same. The next crystal patch samples new crystal counts per cell, independent of strength.";
+    }
+    String saveAction(boolean patch, boolean batch, boolean reduced) {
+        if (batch) return patch ? (ko ? "패치 ZIP 저장" : "Save Patches ZIP") : (ko ? "사진 ZIP 저장" : "Save Photos ZIP");
+        if (patch) return ko ? "패치 저장" : "Save Patch";
+        return reduced ? smallerPhoto() : ko ? "원본 해상도로 저장" : "Save Full Resolution";
+    }
+    String previewSize(int w, int h, WireModels.RenderResult export) {
+        String size = (ko ? "원본 " : "Original ") + w + "×" + h;
+        if (export != null) size += (ko ? " · 저장 " : " · Export ") + export.width + "×" + export.height;
+        return size + (ko ? " · 미리보기 " : " · Preview ");
+    }
     String original() { return ko ? "원본 미리보기" : "Original preview"; }
-    String sampled() { return ko ? "축소본 미리보기" : "Reduced copy"; }
-    String holdBefore() { return ko ? "길게 눌러 원본과 비교하세요." : "Hold to see before."; }
-    String applied() { return ko ? " 적용됨" : " Applied."; }
-    String applyCrop(boolean batch) {
-        return ko ? "잘라낸 사진 적용" : batch ? "Apply crops" : "Apply crop";
+    String holdBefore() { return ko ? "길게 눌러 비교하고 두 손가락으로 확대하세요." : "Hold to compare. Pinch to zoom."; }
+    String applied() { return ko ? " 보관됨" : " Kept."; }
+    String keepPatch(boolean batch) {
+        return ko ? "패치 보관" : batch ? "Keep Patches" : "Keep Patch";
     }
     String process(boolean crystal, boolean batch) {
-        if (crystal) return batch ? (ko ? "일괄 결정 확대" : "Inspect batch") : (ko ? "결정 미리보기" : "Preview crystals");
+        if (crystal) return batch ? (ko ? "결정 패치 일괄 생성" : "Render Crystal Patches")
+                : (ko ? "결정 패치 생성" : "Render Crystal Patch");
         return batch ? (ko ? "일괄 현상" : "Develop batch") : (ko ? "사진 현상" : "Develop photo");
     }
+    String renderingPhoto() { return ko ? "원본에서 사진 현상 중…" : "Developing from the original…"; }
+    String smallerPhoto() { return ko ? "축소 사진 저장" : "Save Smaller Photo"; }
     String retryRemaining() { return ko ? "나머지 재시도" : "Retry remaining"; }
     String editBatch() { return ko ? "설정 변경" : "Edit batch"; }
     String discard() { return ko ? "삭제" : "Discard results"; }
     String discardQuestion() {
-        return ko ? "저장하지 않은 일괄 처리 결과를 삭제할까요? 원본은 그대로 유지됩니다."
-                : "Discard these batch results? Save the ZIP first to keep them. Originals stay unchanged.";
+        return ko ? "캐시된 사진과 패치 결과를 모두 삭제할까요? 보관하려면 사진 ZIP과 패치 ZIP을 각각 먼저 저장하세요. 각 ZIP에는 처리에 성공한 JPEG만 포함됩니다. 원본과 이미 저장한 파일은 유지됩니다."
+                : "Discard both cached sets of photos and patches? Save the photo ZIP and patch ZIP separately first. Each includes only successful JPEGs. Originals and saved files stay unchanged.";
     }
     String reduce() { return ko ? "축소본 사용" : "Use smaller copies"; }
     String skipLarge() { return ko ? "큰 사진 건너뛰기" : "Skip large photos"; }
@@ -502,17 +549,20 @@ public final class Strings {
     String selectionLimit() {
         return ko ? "한 번에 최대 64장까지 선택하세요." : "Select up to 64 photos at a time.";
     }
-    String sampleOffer(int w, int h) {
-        return w + " × " + h + (ko ? " · 6 MP 또는 한 변 8192 px를 초과합니다. 원본을 유지하고 축소한 JPEG 사본을 사용할까요?"
-                : " exceeds 6 MP or 8192 px per side. Use a smaller JPEG copy? Your original stays unchanged.");
+    String sampleOffer(int w, int h, int factor) {
+        String size = ((w + factor - 1) / factor) + " × " + ((h + factor - 1) / factor);
+        return w + " × " + h + (ko ? " 전체 해상도는 이 기기에서 안전하지 않습니다. 원본에서 최대 "
+                + size + " 크기로 사진 전체를 현상할까요?"
+                : " is too large to render safely right now. Develop the whole photo from the original at up to "
+                + size + " px instead?");
     }
     String batchOffer() {
-        return ko ? "6 MP 또는 한 변 8192 px를 넘는 사진은 축소한 JPEG 사본을 사용할까요? 원본은 그대로 유지됩니다."
-                : "For photos over 6 MP or 8192 px per side, use smaller JPEG copies or skip them? Originals stay unchanged.";
+        return ko ? "원본 해상도로 현상합니다. 안전 한도를 넘으면 원본에서 사진 전체를 축소해 저장할까요, 건너뛸까요? ZIP에는 성공한 사진만 포함됩니다."
+                : "Develop at full resolution. For photos beyond the safe limit, render smaller whole photos from the originals or skip them? The ZIP includes successful photos only.";
     }
     String crystalProgress(double fraction, long seconds) {
         if (fraction < 0) return developingCrystals;
-        if (fraction >= 1) return ko ? "마무리 중…" : "Finishing crop…";
+        if (fraction >= 1) return ko ? "마무리 중…" : "Finishing patch…";
         String label = (ko ? "결정 현상 " : "Crystal layers ") + (int) (fraction * 100) + "%";
         if (seconds < 0) return label;
         return label + (ko ? " · 약 " + seconds + "초 남음" : " · about " + seconds + " s left");
@@ -533,6 +583,7 @@ public final class Strings {
                 case REDUCED: text.append(ko ? "축소 후 완료" : "Ready · reduced"); break;
                 default: text.append(ko ? "대기 중" : "Waiting");
             }
+            if (item.result != null) text.append(" · ").append(item.result.width).append("×").append(item.result.height);
         }
         return text.toString();
     }

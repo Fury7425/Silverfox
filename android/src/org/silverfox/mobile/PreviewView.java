@@ -9,6 +9,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 /**
  * Recessed photo well that displays the rendered film image and, in statistical Develop mode,
@@ -33,7 +34,11 @@ public final class PreviewView extends View {
     private final RectF labelRect = new RectF();
 
     private Bitmap bitmap, before;
-    private boolean comparing;
+    private final PreviewGesture gesture;
+    private final int doubleTapSlop;
+    private long lastTap = -1;
+    private float tapX, tapY;
+    private final Runnable compare = this::startComparison;
     private final RectF sourceFrame = new RectF();
     private boolean showCenterPatchMarker;
     private ThemePalette palette = ThemePalette.SILVER;
@@ -41,6 +46,9 @@ public final class PreviewView extends View {
 
     public PreviewView(Context context) {
         super(context);
+        ViewConfiguration config = ViewConfiguration.get(context);
+        gesture = new PreviewGesture(config.getScaledTouchSlop());
+        doubleTapSlop = config.getScaledDoubleTapSlop();
         this.density = context.getResources().getDisplayMetrics().density;
 
         borderPaint.setStyle(Paint.Style.STROKE);
@@ -73,7 +81,10 @@ public final class PreviewView extends View {
     }
 
     public void setRenderedImage(Bitmap bitmap, Bitmap original, boolean statisticalMode, String contentDescription) {
-        if (this.bitmap != bitmap || before != original) endComparison();
+        if (this.bitmap != bitmap || before != original) {
+            endComparison();
+            gesture.reset();
+        }
         before = original;
         this.bitmap = bitmap;
         this.showCenterPatchMarker = statisticalMode && bitmap != null;
@@ -81,25 +92,83 @@ public final class PreviewView extends View {
         invalidate();
     }
 
+    private void startComparison() {
+        if (before == null || bitmap == null) return;
+        gesture.hold();
+        invalidate();
+    }
+
+    private void capture(boolean capture) {
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(capture);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (before == null || bitmap == null) return super.onTouchEvent(event);
-        switch (event.getActionMasked()) {
+        if (bitmap == null) return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            endComparison();
+            return true;
+        }
+        // Use the first two surviving pointers. Rebase on both entry and exit,
+        // including when a third pointer replaces a lifted one.
+        int skip = action == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1;
+        int i = skip == 0 ? 1 : 0;
+        int j = i + 1;
+        if (j == skip) j++;
+        float x = event.getX(i) - getWidth() / 2f, y = event.getY(i) - getHeight() / 2f;
+        float span = 0;
+        if (j < event.getPointerCount()) {
+            float dx = event.getX(j) - event.getX(i), dy = event.getY(j) - event.getY(i);
+            x += dx / 2;
+            y += dy / 2;
+            span = (float) Math.hypot(dx, dy);
+        }
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
-                comparing = true;
-                invalidate();
+                removeCallbacks(compare);
+                if (lastTap >= 0 && event.getEventTime() - lastTap <= ViewConfiguration.getDoubleTapTimeout()
+                        && Math.hypot(x - tapX, y - tapY) <= doubleTapSlop) {
+                    gesture.reset();
+                    lastTap = -1;
+                    capture(false);
+                    break;
+                }
+                lastTap = -1;
+                gesture.down(x, y);
+                capture(gesture.zoom > 1);
+                if (before != null) postDelayed(compare, ViewConfiguration.getLongPressTimeout());
                 break;
-            case MotionEvent.ACTION_CANCEL:
-            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_DOWN:
             case MotionEvent.ACTION_POINTER_UP:
+                removeCallbacks(compare);
+                gesture.pointers(x, y, span);
+                capture(true);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                gesture.move(x, y, span);
+                if (!gesture.still()) removeCallbacks(compare);
+                break;
+            case MotionEvent.ACTION_UP:
+                boolean tap = gesture.still() && !gesture.comparing
+                        && event.getEventTime() - event.getDownTime() < ViewConfiguration.getTapTimeout();
                 endComparison();
+                if (tap) {
+                    lastTap = event.getEventTime();
+                    tapX = x;
+                    tapY = y;
+                }
                 break;
         }
+        invalidate();
         return true;
     }
 
     void endComparison() {
-        comparing = false;
+        removeCallbacks(compare);
+        gesture.cancel();
+        lastTap = -1;
+        capture(false);
         invalidate();
     }
 
@@ -133,20 +202,24 @@ public final class PreviewView extends View {
             float bw = bitmap.getWidth();
             float bh = bitmap.getHeight();
             float scale = Math.min(availW / bw, availH / bh);
-            float drawW = bw * scale;
-            float drawH = bh * scale;
-            float left = (w - drawW) * 0.5f;
-            float top = (h - drawH) * 0.5f;
+            gesture.layout(availW, availH, bw * scale, bh * scale);
+            float drawW = bw * scale * gesture.zoom;
+            float drawH = bh * scale * gesture.zoom;
+            float left = (w - drawW) * 0.5f + gesture.x;
+            float top = (h - drawH) * 0.5f + gesture.y;
+            canvas.save();
+            canvas.clipRect(pad, pad, w - pad, h - pad);
 
             srcRect.set(0, 0, bitmap.getWidth(), bitmap.getHeight());
             dstRect.set(left, top, left + drawW, top + drawH);
-            if (comparing && before != null) {
+            if (gesture.comparing && before != null) {
                 sourceFrame.set(dstRect);
                 if (!showCenterPatchMarker) {
                     // Keep the subpixel center and 1/36 framing even on a small sampled source.
                     float zoom = drawW * FRAME_LONG_SIDE_MM / Math.max(before.getWidth(), before.getHeight());
                     float dx = zoom * before.getWidth() / 2, dy = zoom * before.getHeight() / 2;
-                    sourceFrame.set(w / 2 - dx, h / 2 - dy, w / 2 + dx, h / 2 + dy);
+                    float cx = dstRect.centerX(), cy = dstRect.centerY();
+                    sourceFrame.set(cx - dx, cy - dy, cx + dx, cy + dy);
                 }
                 canvas.save();
                 canvas.clipRect(dstRect);
@@ -156,9 +229,10 @@ public final class PreviewView extends View {
                 canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint);
             }
 
-            if (showCenterPatchMarker && !comparing) {
+            if (showCenterPatchMarker && !gesture.comparing) {
                 drawCenterPatchReticle(canvas, dstRect);
             }
+            canvas.restore();
         }
 
         borderPaint.setColor(palette.line);
@@ -169,7 +243,7 @@ public final class PreviewView extends View {
         float longSidePx = Math.max(imageRect.width(), imageRect.height());
         // Physical 1 mm side length on a 36 mm film frame
         float trueMmPx = longSidePx / FRAME_LONG_SIDE_MM;
-        float boxSide = Math.min(Math.min(imageRect.width(), imageRect.height()), Math.max(trueMmPx, 10f * density));
+        float boxSide = Math.min(Math.min(imageRect.width(), imageRect.height()), trueMmPx);
 
         float cx = imageRect.centerX();
         float cy = imageRect.centerY();

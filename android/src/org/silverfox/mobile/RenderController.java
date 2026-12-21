@@ -10,10 +10,11 @@ import android.os.SystemClock;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -23,13 +24,13 @@ import org.silverfox.mobile.PhotoWorkflow.Status;
 
 /**
  * Retained across rotation. All transitions (including native callbacks) synchronize on this
- * controller. Provider reads are isolated from the serial render worker. The UI keeps one before/after pair.
+ * controller. Provider reads are isolated from the serial render worker. Each mode retains one sampled before/after pair.
  */
 public final class RenderController {
     static final long NO_GENERATION = 0L;
-    enum BusyState { IDLE, LOADING_PROFILES, IMPORTING_PHOTO, REVIEWING, RENDERING_STATISTICAL, RENDERING_CRYSTAL, SAVING }
+    enum BusyState { IDLE, LOADING_PROFILES, IMPORTING_PHOTO, REVIEWING, RENDERING_STATISTICAL, RENDERING_CRYSTAL, PREPARING_PHOTO, SAVING }
     enum ErrorCategory { ASSETS_OR_CATALOG, INPUT_RAW_UNSUPPORTED, INPUT_FORMAT_UNSUPPORTED,
-        INPUT_TOO_LARGE, INPUT_IO, RENDER_FAILED, SAVE_FAILED }
+        INPUT_TOO_LARGE, INPUT_IO, CACHE_LOST, RENDER_FAILED, SAVE_FAILED }
     enum NoticeKind { NONE, CANCELLED, SAVED }
 
     static final class ErrorState {
@@ -46,11 +47,12 @@ public final class RenderController {
     }
 
     static final class RenderedOutput {
-        final Bitmap bitmap;
+        final Bitmap bitmap, before;
         final WireModels.RenderResult result;
         final String name;
 
-        RenderedOutput(Bitmap bitmap, WireModels.RenderResult result, String name) {
+        RenderedOutput(Bitmap bitmap, Bitmap before, WireModels.RenderResult result, String name) {
+            this.before = before;
             this.bitmap = bitmap;
             this.result = result;
             this.name = name;
@@ -65,8 +67,9 @@ public final class RenderController {
         ExportTarget(PhotoWorkflow run, String source) {
             generation = run.generation;
             zip = run.batch();
-            filename = zip ? (run.crystal() ? "Silverfox-crystal-crops.zip" : "Silverfox.zip")
-                    : InputMedia.suggestedExportFilename(source, run.request.filmId, run.crystal());
+            filename = zip ? (run.crystal() ? "Silverfox-crystal-patches.zip" : "Silverfox.zip")
+                    : (run.snapshot().get(0).status == Status.REDUCED ? "smaller-" : "")
+                    + InputMedia.suggestedExportFilename(source, run.request.filmId, run.crystal());
         }
     }
 
@@ -80,13 +83,15 @@ public final class RenderController {
         final RenderedOutput rendered;
         final long currentGeneration, remainingSeconds;
         final double fraction;
-        final boolean canSave, needsApply, batch, locked, reduced;
+        final boolean canChoose, canSave, needsApply, batch, locked, complete, reduced, chooseSize;
         final int successes;
         final List<Item> items;
         final BusyState busy;
         final ErrorState error;
         final NoticeKind noticeKind;
-        final PhotoPlan offer;
+        final String savedName;
+        final PhotoPlan plan;
+        final int workingIndex;
         final RenderSettings request;
 
         UiSnapshot(RenderController c) {
@@ -94,28 +99,34 @@ public final class RenderController {
             catalog = c.catalog;
             inputFile = c.inputFile;
             sourceDisplayName = c.sourceDisplayName;
-            before = c.before;
-            rendered = c.rendered;
+            rendered = c.displays.get(c.run);
+            before = rendered == null ? c.before : rendered.before;
             settings = c.run.settings;
             request = c.run.request;
             currentGeneration = c.run.generation;
+            canChoose = c.canChoose();
             canSave = c.canSave(currentGeneration);
             needsApply = c.run.needsApply();
             items = c.run.snapshot();
             batch = c.run.batch();
             successes = c.run.successes();
-            locked = batch && (c.run.running || successes > 0);
+            locked = c.session.locked();
+            complete = c.run.complete();
+            workingIndex = c.workingIndex;
             busy = c.busy;
-            error = c.error;
+            error = c.currentError();
             noticeKind = c.notice;
-            offer = c.offer;
-            reduced = c.reduced;
+            savedName = c.savedName;
+            plan = c.plan;
+            reduced = !batch && (successes > 0 ? items.get(0).status == Status.REDUCED
+                    : c.run.previewReady() && (c.plan.oversized || c.minimumSample > 1));
+            chooseSize = c.run.cachedSmaller() && !plan.oversized;
             fraction = c.progress.fraction;
             remainingSeconds = c.progress.seconds;
         }
 
         boolean isRendering() {
-            return busy == BusyState.RENDERING_STATISTICAL || busy == BusyState.RENDERING_CRYSTAL;
+            return busy == BusyState.PREPARING_PHOTO || busy == BusyState.RENDERING_STATISTICAL || busy == BusyState.RENDERING_CRYSTAL;
         }
     }
 
@@ -125,7 +136,12 @@ public final class RenderController {
     private final File dir;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final PhotoWorkflow run = new PhotoWorkflow();
+    private final PhotoWorkflow.Session session = new PhotoWorkflow.Session();
+    private PhotoWorkflow run = session.selected;
+    private final Map<PhotoWorkflow, RenderedOutput> displays = new HashMap<>();
+    private final Map<PhotoWorkflow, ErrorState> failures = new HashMap<>();
+    private int workingIndex;
+    private int minimumSample = 1;
     private List<Uri> sources = Collections.emptyList();
     private List<Uri> pendingSelection;
     private ProfileAssets.AssetBundle assets;
@@ -134,13 +150,12 @@ public final class RenderController {
     private BusyState busy = BusyState.IDLE;
     private ErrorState error;
     private NoticeKind notice = NoticeKind.NONE;
-    private String sourceDisplayName;
+    private String sourceDisplayName, savedName;
     private File inputFile;
-    private PhotoPlan offer;
+    private PhotoPlan plan;
     private Bitmap before;
-    private RenderedOutput rendered;
     private Future<?> task;
-    private boolean closed, posted, reduced;
+    private boolean closed, posted;
     private long pendingSave;
     private ExportTarget readyPicker;
     private CrystalProgress progress = new CrystalProgress();
@@ -173,22 +188,29 @@ public final class RenderController {
         });
     }
 
+    private ErrorState currentError() {
+        return error != null || busy != BusyState.IDLE ? error : failures.get(run);
+    }
+
     private void begin(BusyState state) {
         busy = state;
         error = null;
+        failures.remove(run);
         notice = NoticeKind.NONE;
+        savedName = null;
         progress = new CrystalProgress();
         publish();
     }
 
     synchronized void restorePersistedInputIfPresent(String path, String name, RenderSettings settings) {
-        run.settings = settings;
+        session.select(settings);
+        run = session.selected;
         if (path != null) {
             File file = new File(path);
-            if (dir.equals(file.getParentFile()) && file.isFile()) {
+            if (dir.equals(file.getParentFile()) && file.getName().startsWith("input-") && file.isFile()) {
                 inputFile = file;
                 sourceDisplayName = name;
-                run.reset(1);
+                session.reset(1);
             }
         }
     }
@@ -207,14 +229,14 @@ public final class RenderController {
                     if (closed) return;
                     assets = bundle;
                     catalog = parsed;
-                    run.settings = run.settings.normalizeForCatalog(parsed);
+                    session.select(run.settings.normalizeForCatalog(parsed));
                     busy = BusyState.IDLE;
                     if (pendingSelection != null) {
                         List<Uri> selection = pendingSelection;
                         pendingSelection = null;
                         select(selection);
                     } else if (inputFile != null) {
-                        loadSingle(inputFile, false);
+                        loadSingle(inputFile);
                     }
                     publish();
                 }
@@ -238,8 +260,16 @@ public final class RenderController {
         });
     }
 
+    private boolean selectionBlocked() {
+        return closed || busy == BusyState.PREPARING_PHOTO || busy == BusyState.SAVING || pendingSave != 0;
+    }
+
+    synchronized boolean canChoose() {
+        return catalog != null && !selectionBlocked();
+    }
+
     synchronized void select(List<Uri> uris) {
-        if (closed || busy == BusyState.SAVING || pendingSave != 0
+        if (selectionBlocked()
                 || uris.isEmpty() || uris.size() > PhotoWorkflow.MAX_SELECTION) return;
         if (catalog == null) {
             // ACTION_OPEN_DOCUMENT can return before a recreated Activity finishes bootstrap.
@@ -248,27 +278,23 @@ public final class RenderController {
             return;
         }
         if (task != null) task.cancel(true);
-        clean(run.snapshot(), inputFile);
+        clean(session.all(), inputFile);
         inputFile = null;
         sourceDisplayName = null;
-        rendered = null;
+        displays.clear();
+        failures.clear();
         before = null;
-        offer = null;
-        reduced = false;
+        plan = null;
+        minimumSample = 1;
         sources = new ArrayList<>(uris);
-        run.reset(uris.size());
+        session.reset(uris.size());
         begin(BusyState.IDLE);
-        if (!run.batch()) loadSingle(null, false);
+        if (!run.batch()) loadSingle(null);
     }
 
-    synchronized void approveSample(long id) {
-        if (offer != null && id == run.generation && busy == BusyState.IDLE) loadSingle(inputFile, true);
-    }
-
-    private void loadSingle(File cached, boolean consent) {
+    private void loadSingle(File cached) {
         begin(BusyState.IMPORTING_PHOTO);
-        offer = null;
-        long id = run.generation;
+        long id = session.photo.generation;
         Uri source = sources.isEmpty() ? null : sources.get(0);
         String cachedName = sourceDisplayName;
         // Keep ownership of a queued cached file until the worker starts, so cancellation
@@ -282,28 +308,22 @@ public final class RenderController {
                     file = staged.file;
                     name = staged.displayName;
                 }
-                PhotoPlan plan = PhotoFiles.inspect(file);
-                if (plan.oversized && consent) {
-                    File sample = PhotoFiles.reduce(file, plan);
-                    file.delete();
-                    file = sample;
-                    plan = PhotoFiles.inspect(file);
-                }
-                Bitmap preview = plan.oversized ? null : PhotoFiles.decode(file, plan, true);
+                PhotoPlan header = PhotoFiles.inspect(file);
+                if (!header.canSample(PhotoFiles.budget(context))) throw lowMemory();
+                Bitmap preview = PhotoFiles.decode(file, header, header.beforeSample());
                 synchronized (this) {
-                    if (closed || id != run.generation) return;
+                    if (closed || id != session.photo.generation) return;
                     inputFile = file;
                     file = null;
                     sourceDisplayName = name;
                     before = preview;
-                    reduced = consent;
-                    offer = plan.oversized ? plan : null;
+                    plan = header;
                     busy = BusyState.IDLE;
                     publish();
                 }
             } catch (Throwable e) {
                 synchronized (this) {
-                    if (closed || id != run.generation) return;
+                    if (closed || id != session.photo.generation) return;
                     inputFile = null;
                     sourceDisplayName = null;
                     busy = BusyState.IDLE;
@@ -314,6 +334,10 @@ public final class RenderController {
                 if (file != null) file.delete();
             }
         });
+    }
+
+    private static IOException lowMemory() {
+        return new IOException("Insufficient memory. Close other apps or choose a smaller photo.");
     }
 
     private static ErrorCategory inputCategory(Throwable e) {
@@ -329,22 +353,34 @@ public final class RenderController {
     }
 
     synchronized void updateSettings(RenderSettings settings) {
-        if (closed || catalog == null || pendingSave != 0 || busy == BusyState.SAVING) {
+        if (closed || catalog == null || pendingSave != 0 || busy == BusyState.SAVING
+                || busy == BusyState.PREPARING_PHOTO || busy == BusyState.REVIEWING) {
             publish();
             return;
         }
         RenderSettings next = settings.normalizeForCatalog(catalog);
         boolean tabOnly = run.settings.withMode(next.mode).equals(next);
-        if (!tabOnly && (busy == BusyState.IMPORTING_PHOTO || offer != null
-                || (run.batch() && (run.running || run.successes() > 0)))) {
+        if (!tabOnly && (busy == BusyState.IMPORTING_PHOTO || session.locked())) {
             publish();
             return;
         }
-        List<Item> previous = run.snapshot();
-        if (run.edit(next)) {
+        PhotoWorkflow active = session.active();
+        for (PhotoWorkflow slot : new PhotoWorkflow[]{session.photo, session.patch}) {
+            if (!slot.settings.sameRender(next.withMode(slot.settings.mode))) {
+                clean(slot.snapshot(), null);
+                displays.remove(slot);
+                failures.remove(slot);
+            }
+        }
+        session.select(next);
+        if (run != session.selected || !tabOnly) {
+            if (error != null && (error.category == ErrorCategory.CACHE_LOST
+                    || error.category == ErrorCategory.SAVE_FAILED)) error = null;
+            notice = NoticeKind.NONE;
+        }
+        run = session.selected;
+        if (active != null && !active.running) {
             if (task != null) task.cancel(true);
-            clean(previous, null);
-            rendered = null;
             begin(BusyState.IDLE);
         }
         publish();
@@ -360,28 +396,27 @@ public final class RenderController {
 
     synchronized void discardBatch(long id) {
         if (closed || id != run.generation || !run.batch() || busy != BusyState.IDLE || pendingSave != 0) return;
-        clean(run.snapshot(), null);
-        run.reset(sources.size());
-        rendered = null;
+        clean(session.all(), null);
+        session.reset(sources.size());
+        displays.clear();
+        failures.clear();
         before = null;
         begin(BusyState.IDLE);
     }
 
     synchronized void process(long expected, boolean sample, boolean retry) {
+        // Bind this job to its slot even if the user switches tabs mid-render.
+        PhotoWorkflow run = this.run;
         if (closed || expected != run.generation || catalog == null || busy != BusyState.IDLE
-                || pendingSave != 0 || offer != null || (!run.batch() && inputFile == null)) return;
-        if (retry && run.request == null) return;
-        if (!retry) {
-            if (run.batch() && run.successes() > 0) return;
-            clean(run.snapshot(), null);
-            rendered = null;
-        }
+                || pendingSave != 0 || run.complete() || (!run.batch() && inputFile == null)) return;
+        if (retry ? run.request == null : run.successes() > 0) return;
         long id = run.start(retry);
         RenderSettings request = run.request;
         File input = inputFile;
         String name = sourceDisplayName;
         List<Uri> selection = sources;
         List<Item> items = run.snapshot();
+        workingIndex = 0;
         begin(run.crystal() ? BusyState.RENDERING_CRYSTAL : BusyState.RENDERING_STATISTICAL);
         task = worker.submit(() -> {
             try {
@@ -389,11 +424,12 @@ public final class RenderController {
                     if (items.get(i).output != null) continue;
                     synchronized (this) {
                         if (!run.active(id)) return;
+                        workingIndex = i;
                         progress = new CrystalProgress();
                         run.record(id, i, new Item(items.get(i).name, Status.WORKING, null, ""));
                         publish();
                     }
-                    renderOne(id, i, request, input, name, input == null ? selection.get(i) : null, sample);
+                    renderOne(run, id, i, request, input, name, input == null ? selection.get(i) : null, sample);
                 }
             } finally {
                 synchronized (this) {
@@ -407,68 +443,73 @@ public final class RenderController {
         });
     }
 
-    private void renderOne(long id, int index, RenderSettings request, File single, String name,
-                           Uri uri, boolean sample) {
-        File input = single;
-        File output = null;
-        File cachedBefore = null;
-        boolean sampled = false;
+    private void renderOne(PhotoWorkflow run, long id, int index, RenderSettings request,
+                           File single, String name, Uri uri, boolean allowSmaller) {
+        File input = single, output = null, cachedBefore = null;
         try {
             if (uri != null) {
                 InputMedia.StagedInput staged = PhotoFiles.stage(context.getContentResolver(), uri, dir);
                 input = staged.file;
                 name = staged.displayName;
-                PhotoPlan plan = PhotoFiles.inspect(input);
-                synchronized (this) {
-                    if (!run.active(id)) return;
-                    if (plan.oversized && !sample) {
-                        run.record(id, index, new Item(name, Status.SKIPPED, null, ""));
-                        publish();
-                        return;
-                    }
-                    run.record(id, index, new Item(name, Status.WORKING, null, ""));
+            }
+            PhotoPlan header = PhotoFiles.inspect(input);
+            boolean photo = uri != null && !WireModels.MODE_CRYSTAL.equals(request.mode);
+            long budget = PhotoFiles.budget(context);
+            int factor = photo ? header.batchSample(budget, allowSmaller) : header.previewSample();
+            synchronized (this) {
+                if (!run.active(id)) return;
+                if (factor == PhotoPlan.SKIP) {
+                    run.record(id, index, new Item(name, Status.SKIPPED, null, ""));
                     publish();
+                    return;
                 }
-                if (plan.oversized) {
-                    File copy = PhotoFiles.reduce(input, plan);
-                    input.delete();
-                    input = copy;
-                    sampled = true;
-                }
+                run.record(id, index, new Item(name, Status.WORKING, null, ""));
+                publish();
             }
-            synchronized (this) {
-                if (!run.active(id)) return;
-            }
+            if (factor == 0 || !header.canSample(budget)) throw lowMemory();
             output = File.createTempFile("render-", ".jpg", dir);
-            String raw = Native.renderWithProgress(assets.profilesDir.getAbsolutePath(),
-                    input.getAbsolutePath(), output.getAbsolutePath(), request.toWireRequest().toJson(),
-                    done -> reportProgress(id, done));
-            WireModels.RenderResult result = WireModels.RenderResult.parseResponse(raw);
-            if (!request.mode.equals(result.mode) || !request.filmId.equals(result.film)
-                    || (WireModels.MODE_CRYSTAL.equals(result.mode) && (result.width != 250 || result.height != 250))
-                    || output.length() == 0) throw new IOException("Invalid render result");
+            WireModels.RenderResult result;
+            while (true) {
+                try {
+                    result = PhotoRender.render(assets.profilesDir.getPath(), input,
+                            output, request, header, photo, factor, PhotoFiles::reduce,
+                            done -> reportProgress(run, id, done));
+                    break;
+                } catch (WireModels.WireException e) {
+                    if (!photo || !"LIMIT".equals(e.code)) throw e;
+                    synchronized (this) {
+                        if (!run.active(id)) return;
+                        if (!allowSmaller) {
+                            run.record(id, index, new Item(name, Status.SKIPPED, null, ""));
+                            publish();
+                            return;
+                        }
+                    }
+                    factor = header.smallerAfterLimit(factor);
+                    if (factor == 0) throw e;
+                }
+            }
             synchronized (this) {
                 if (!run.active(id)) return;
             }
-            Bitmap after = BitmapFactory.decodeFile(output.getAbsolutePath());
-            if (after == null || after.getWidth() != result.width || after.getHeight() != result.height) {
-                throw new IOException("Cannot decode result");
-            }
-            Bitmap original = uri == null ? null : PhotoFiles.decode(input, PhotoFiles.inspect(input), true);
-            if (original != null) cachedBefore = PhotoFiles.cachePreview(dir, original);
-            Item ready = new Item(name, sampled ? Status.REDUCED : Status.READY, output, "", cachedBefore, result);
+            Bitmap after = PhotoFiles.display(output, result);
+            Bitmap original = uri == null ? before : PhotoFiles.decode(input, header, header.beforeSample());
+            if (uri != null) cachedBefore = PhotoFiles.cachePreview(dir, original);
+            boolean preview = uri == null && !WireModels.MODE_CRYSTAL.equals(request.mode);
+            Status status = preview ? Status.PREVIEW : photo && factor > 1 ? Status.REDUCED : Status.READY;
+            Item ready = new Item(name, status, preview ? null : output, "", cachedBefore, result);
             synchronized (this) {
                 if (!run.record(id, index, ready)) return;
-                output = null;
+                if (!preview) output = null;
                 cachedBefore = null;
-                if (original != null) before = original;
-                rendered = new RenderedOutput(after, result, uri == null ? name : (index + 1) + ". " + name);
+                displays.put(run, new RenderedOutput(after, original, result,
+                        uri == null ? name : (index + 1) + ". " + name));
                 publish();
             }
         } catch (Throwable e) {
             synchronized (this) {
                 if (!run.record(id, index, new Item(name, Status.FAILED, null, detail(e)))) return;
-                if (uri == null) error = new ErrorState(ErrorCategory.RENDER_FAILED, e, true);
+                if (uri == null) failures.put(run, new ErrorState(ErrorCategory.RENDER_FAILED, e, true));
                 publish();
             }
         } finally {
@@ -484,31 +525,40 @@ public final class RenderController {
         if (item.output == null) return;
         begin(BusyState.REVIEWING);
         task = worker.submit(() -> {
+            RenderedOutput display = null;
+            Throwable failure = null;
+            boolean damaged = false;
             try {
-                Bitmap after = BitmapFactory.decodeFile(item.output.getPath());
-                if (after == null) throw new IOException("Cached result missing");
+                if (!item.available()) throw new IOException("Cached result missing or damaged");
+                Bitmap after = PhotoFiles.display(item.output, item.result);
                 Bitmap original = item.beforeFile == null ? null : BitmapFactory.decodeFile(item.beforeFile.getPath());
-                synchronized (this) {
-                    if (closed || id != run.generation) return;
-                    before = original;
-                    rendered = new RenderedOutput(after, item.result, (index + 1) + ". " + item.name);
-                }
+                display = new RenderedOutput(after, original, item.result, (index + 1) + ". " + item.name);
             } catch (Throwable e) {
-                synchronized (this) {
-                    if (id == run.generation) error = new ErrorState(ErrorCategory.INPUT_IO, e, false);
+                failure = e;
+                // Memory pressure alone is not evidence of a damaged export.
+                damaged = e instanceof IOException;
+            }
+            synchronized (this) {
+                if (closed || id != run.generation) return;
+                if (damaged) {
+                    run.missing(Collections.singletonList(index));
+                    clean(Collections.singletonList(item), null);
+                    RenderedOutput previous = displays.get(run);
+                    if (previous != null && previous.result == item.result) displays.remove(run);
+                    error = new ErrorState(ErrorCategory.CACHE_LOST, failure, false);
+                } else if (failure != null) {
+                    error = new ErrorState(ErrorCategory.INPUT_IO, failure, false);
+                } else {
+                    displays.put(run, display);
                 }
-            } finally {
-                synchronized (this) {
-                    if (id == run.generation) {
-                        busy = BusyState.IDLE;
-                        publish();
-                    }
-                }
+                // missing() advances the generation. Finish this review in the same transition.
+                busy = BusyState.IDLE;
+                publish();
             }
         });
     }
 
-    private synchronized void reportProgress(long id, double fraction) {
+    private synchronized void reportProgress(PhotoWorkflow run, long id, double fraction) {
         if (run.active(id)) {
             progress.update(fraction, SystemClock.elapsedRealtime());
             publish();
@@ -521,17 +571,22 @@ public final class RenderController {
     }
 
     synchronized void cancelActiveRender() {
-        if (closed || (!run.running && offer == null && busy != BusyState.IMPORTING_PHOTO)) return;
+        PhotoWorkflow active = session.active();
+        if (closed || (active == null && busy != BusyState.IMPORTING_PHOTO
+                && busy != BusyState.PREPARING_PHOTO)) return;
         if (task != null) task.cancel(true);
-        if (run.running) {
-            run.finish(run.generation, true);
-        } else {
-            clean(run.snapshot(), inputFile);
-            run.reset(0);
+        if (active != null) {
+            active.finish(active.generation, true);
+        } else if (busy == BusyState.IMPORTING_PHOTO) {
+            clean(session.all(), inputFile);
+            session.reset(0);
             inputFile = null;
             before = null;
             sourceDisplayName = null;
-            offer = null;
+            plan = null;
+        } else {
+            // A cancelled native call can still finish after a new save starts.
+            run.cancelPreparation();
         }
         busy = BusyState.IDLE;
         notice = NoticeKind.CANCELLED;
@@ -539,14 +594,89 @@ public final class RenderController {
     }
 
     private boolean canSave(long id) {
-        return !closed && busy == BusyState.IDLE && pendingSave == 0 && run.exportable(id)
-                && (run.batch() || (inputFile != null && inputFile.isFile()));
+        return !closed && busy == BusyState.IDLE && pendingSave == 0
+                && (run.exportable(id) || (run.previewReady() && inputFile != null));
     }
 
-    synchronized boolean beginSavePicker() {
-        if (!canSave(run.generation)) return false;
-        checkAndSave(null);
+    synchronized boolean offerFull() {
+        return run.cachedSmaller() && plan.canRenderFull(PhotoFiles.budget(context));
+    }
+
+    synchronized boolean upgradeAndSave(long expected) {
+        if (expected != run.generation || !canSave(expected) || !run.cachedSmaller()) return false;
+        if (!offerFull()) {
+            notice = NoticeKind.NONE;
+            error = new ErrorState(ErrorCategory.SAVE_FAILED, lowMemory(), true);
+            publish();
+            return false;
+        }
+        preparePhoto(expected, 1);
         return true;
+    }
+
+    synchronized int saveFactor() {
+        if (!run.previewReady()) return 1;
+        long budget = PhotoFiles.budget(context);
+        return plan.canSample(budget) ? plan.exportSample(budget, minimumSample) : 0;
+    }
+
+    synchronized boolean beginSavePicker(long expected, int approvedFactor) {
+        if (expected != run.generation || !canSave(expected)) return false;
+        if (run.exportable(expected)) {
+            checkAndSave(null);
+            return true;
+        }
+        int factor = saveFactor();
+        if (factor == 0 || approvedFactor < factor || approvedFactor <= 0) {
+            error = new ErrorState(ErrorCategory.SAVE_FAILED, factor == 0 ? lowMemory() :
+                    new IOException("Available memory changed. Choose Save again to review the new size."), false);
+            publish();
+            return true;
+        }
+        preparePhoto(expected, approvedFactor);
+        return true;
+    }
+
+    private void preparePhoto(long id, int factor) {
+        File source = inputFile;
+        String name = sourceDisplayName;
+        PhotoPlan header = plan;
+        RenderSettings request = run.request;
+        PhotoWorkflow photo = session.photo;
+        File previous = photo.snapshot().get(0).output;
+        begin(BusyState.PREPARING_PHOTO);
+        task = worker.submit(() -> {
+            File output = null;
+            try {
+                output = File.createTempFile("render-", ".jpg", dir);
+                WireModels.RenderResult result = PhotoRender.render(assets.profilesDir.getPath(),
+                        source, output, request, header, true, factor, PhotoFiles::reduce, null);
+                Item item = new Item(name, factor > 1 ? Status.REDUCED : Status.READY, output, "", null, result);
+                if (item.checksum < 0) throw new IOException("Cannot verify the prepared photo");
+                synchronized (this) {
+                    if (closed || !photo.completePhoto(id, item)) return;
+                    if (previous != null) previous.delete();
+                    output = null;
+                    checkAndSave(null);
+                }
+            } catch (Throwable e) {
+                synchronized (this) {
+                    if (closed || id != photo.generation) return;
+                    busy = BusyState.IDLE;
+                    if (e instanceof WireModels.WireException && "LIMIT".equals(((WireModels.WireException) e).code)
+                            && header.smallerAfterLimit(factor) > 0) {
+                        minimumSample = header.smallerAfterLimit(factor);
+                        error = new ErrorState(ErrorCategory.SAVE_FAILED,
+                                new IOException("Choose Save Smaller Photo to review a safe size."), false);
+                    } else {
+                        error = new ErrorState(ErrorCategory.SAVE_FAILED, e, false);
+                    }
+                    publish();
+                }
+            } finally {
+                if (output != null) output.delete();
+            }
+        });
     }
 
     synchronized ExportTarget takeReadyPicker() {
@@ -565,7 +695,7 @@ public final class RenderController {
     synchronized boolean saveRenderedToUri(Uri destination, long id) {
         if (pendingSave != id || id == 0) return false;
         clearPendingSaveGeneration();
-        if (!canSave(id) || sources.contains(destination)) return false;
+        if (!canSave(id) || !run.exportable(id) || sources.contains(destination)) return false;
         checkAndSave(destination);
         return true;
     }
@@ -589,11 +719,11 @@ public final class RenderController {
                     return;
                 }
                 writing = true;
-                try (OutputStream out = PhotoFiles.createEmpty(context.getContentResolver(), destination)) {
-                    if (items.size() > 1) PhotoWorkflow.writeZip(items, request, out);
-                    else items.get(0).copyTo(out);
-                }
+                PhotoWorkflow.writeAndClose(items, request,
+                        PhotoFiles.createEmpty(context.getContentResolver(), destination));
+                String actualName = PhotoFiles.savedName(context.getContentResolver(), destination);
                 synchronized (this) {
+                    savedName = actualName;
                     notice = NoticeKind.SAVED;
                 }
             } catch (Throwable e) {
@@ -616,8 +746,7 @@ public final class RenderController {
         synchronized (this) {
             if (closed) return true;
             run.missing(missing);
-            rendered = null;
-            if (run.batch()) before = null;
+            displays.remove(run);
         }
         for (int index : missing) {
             Item item = items.get(index);
@@ -628,7 +757,8 @@ public final class RenderController {
     }
 
     synchronized void retryLastFailure() {
-        if (error == null || busy != BusyState.IDLE || closed) return;
+        ErrorState error = currentError();
+        if (error == null || !error.retryable || busy != BusyState.IDLE || closed) return;
         if (error.category == ErrorCategory.ASSETS_OR_CATALOG) bootstrapIfNeeded();
         else if (error.category == ErrorCategory.RENDER_FAILED) process(run.generation, false, true);
         else if (error.category != ErrorCategory.SAVE_FAILED && !sources.isEmpty()) select(sources);
@@ -643,8 +773,8 @@ public final class RenderController {
         closed = true;
         listener = null;
         if (task != null) task.cancel(true);
-        clean(run.snapshot(), inputFile);
-        run.reset(0);
+        clean(session.all(), inputFile);
+        session.reset(0);
         // Let any user-confirmed write finish before removing its source files.
         worker.shutdown();
     }

@@ -51,6 +51,18 @@ final class RenderSettings {
         return new RenderSettings(tab, filmId, development, ev, grain, printId, grade, seed);
     }
 
+    RenderSettings newSample() {
+        int next = seed == Integer.MAX_VALUE || seed == -1 ? 1 : seed + 1;
+        return new RenderSettings(mode, filmId, development, ev, grain, printId, grade, next);
+    }
+
+    // Statistical grain amplitude has no effect on the physical crystal simulation.
+    boolean sameRender(RenderSettings other) {
+        if (!WireModels.MODE_CRYSTAL.equals(mode)) return equals(other);
+        return other != null && equals(new RenderSettings(other.mode, other.filmId, other.development,
+                other.ev, grain, other.printId, other.grade, other.seed));
+    }
+
     public RenderSettings normalizeForCatalog(WireModels.Catalog catalog) {
         if (catalog == null || catalog.films.isEmpty()) {
             return this;

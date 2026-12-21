@@ -11,9 +11,15 @@ use std::{
 
 pub const MAX_ENCODED_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_DIM_PX: u32 = 8192;
-pub const MAX_PIXELS: u64 = 6_000_000;
+// Absolute ceiling, independent of Android's stricter per-device working budget.
+pub const MAX_PIXELS: u64 = 12_500_000;
 pub const WORKING_LONG_EDGE: usize = 1024;
-const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DECODE_ALLOC_BYTES: u64 = 80 * 1024 * 1024;
+
+// Separate from raster limits. The PNG decoder inflates iCCP during construction,
+// before Photo::from_decoder asks for a copy of the profile.
+const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ANCILLARY_CHUNKS: usize = 1024;
 
 pub struct LoadedInput {
     pub source_width: usize,
@@ -21,7 +27,7 @@ pub struct LoadedInput {
     pub working: Photo,
 }
 
-// Relax only the header probe. The renderer still enforces the original decode limits.
+// Header probes never allocate the full raster. Android samples before crossing JNI.
 const PROBE_DIM: u32 = 16_384;
 const PROBE_PIXELS: u64 = 64_000_000;
 
@@ -78,7 +84,7 @@ fn decoder(input: &Path, probe: bool) -> Result<impl ImageDecoder, EngineError> 
     let format = sniff_jpeg_or_png(&bytes)?;
     if format == ImageFormat::Png {
         prescan_png(&bytes, probe)?;
-    } else if !has_jpeg_end(&bytes) {
+    } else if !has_jpeg_end(&bytes)? {
         // BitmapFactory may return a partial image on truncated JPEG streams.
         return Err(EngineError::new(ErrorCode::Decode, "incomplete JPEG"));
     }
@@ -114,7 +120,7 @@ pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
     }).to_string())
 }
 
-pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
+pub fn load_bounded_photo(input: &Path, full_resolution: bool) -> Result<LoadedInput, EngineError> {
     let dec = decoder(input, false)?;
     if dec.total_bytes() > MAX_DECODE_ALLOC_BYTES {
         return Err(EngineError::new(
@@ -125,8 +131,11 @@ pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
 
     let source = Photo::from_decoder(dec).map_err(classify_image_error)?;
     let (source_width, source_height) = (source.w, source.h);
-    let working = source.resized(WORKING_LONG_EDGE);
-    drop(source);
+    let working = if full_resolution || source_width.max(source_height) <= WORKING_LONG_EDGE {
+        source
+    } else {
+        source.resized(WORKING_LONG_EDGE)
+    };
 
     Ok(LoadedInput {
         source_width,
@@ -137,42 +146,49 @@ pub fn load_bounded_photo(input: &Path) -> Result<LoadedInput, EngineError> {
 
 // Walk only the capped encoded slice. Length-delimited segments (notably EXIF
 // thumbnails) may contain entire JPEGs. Ignore trailers after the outer EOI.
-fn has_jpeg_end(bytes: &[u8]) -> bool {
+fn has_jpeg_end(bytes: &[u8]) -> Result<bool, EngineError> {
+    let mut remaining = MAX_METADATA_BYTES;
     let Some(mut data) = bytes.strip_prefix(&[0xff, 0xd8]) else {
-        return false;
+        return Ok(false);
     };
     let mut in_scan = false;
     let mut saw_scan = false;
     loop {
         if in_scan {
             let Some(next) = data.iter().position(|&byte| byte == 0xff) else {
-                return false;
+                return Ok(false);
             };
             data = &data[next..];
         }
         if data.first() != Some(&0xff) {
-            return false;
+            return Ok(false);
         }
         while data.first() == Some(&0xff) {
             data = &data[1..]; // marker prefix and optional fill bytes
         }
         let Some((&marker, rest)) = data.split_first() else {
-            return false;
+            return Ok(false);
         };
         data = rest;
         match marker {
-            0xd9 => return saw_scan,
+            0xd9 => return Ok(saw_scan),
             0x00 | 0xd0..=0xd7 if in_scan => continue, // stuffed FF or restart
-            0x00 | 0xd0..=0xd8 => return false,
+            0x00 | 0xd0..=0xd8 => return Ok(false),
             0x01 => continue, // standalone TEM
             _ => {}
         }
         let [hi, lo, ..] = *data else {
-            return false;
+            return Ok(false);
         };
         let length = u16::from_be_bytes([hi, lo]) as usize;
         if length < 2 || length > data.len() {
-            return false;
+            return Ok(false);
+        }
+        if marker == 0xe2 {
+            if let Some(icc) = data[2..length].strip_prefix(b"ICC_PROFILE\0") {
+                // APP2 profiles are split across numbered segments, without compression.
+                remaining = remaining.checked_sub(icc.len().saturating_sub(2)).ok_or_else(metadata_limit)?;
+            }
         }
         data = &data[length..];
         // Between progressive scans, parse tables and subsequent SOS headers.
@@ -218,9 +234,48 @@ fn validate_dimensions(w: u32, h: u32, probe: bool) -> Result<(), EngineError> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return Err(EngineError::new(
             ErrorCode::Limit,
-            "image exceeds 6 MP pixel limit",
+            "image exceeds native render limit, sample the source first",
         ));
     }
+    Ok(())
+}
+
+fn metadata_limit() -> EngineError {
+    EngineError::new(ErrorCode::Limit, "image metadata exceeds safety limits")
+}
+
+// Use the same bounded zlib implementation as png. Check every compressed
+// stream against one shared allowance, and leave the original bytes intact.
+fn charge_png_metadata(kind: &[u8], data: &[u8], remaining: &mut usize) -> Result<(), EngineError> {
+    fn invalid() -> EngineError {
+        EngineError::new(ErrorCode::Decode, "invalid compressed PNG metadata")
+    }
+    fn after_nul(data: &[u8]) -> Result<&[u8], EngineError> {
+        let end = data.iter().position(|&b| b == 0).ok_or_else(invalid)?;
+        Ok(&data[end + 1..])
+    }
+
+    let fields = after_nul(data)?;
+    let keyword_len = data.len() - fields.len() - 1;
+    if !(1..=79).contains(&keyword_len) {
+        return Err(invalid());
+    }
+    let compressed = if kind == b"iTXt" {
+        match fields {
+            [0, _, ..] => return Ok(()), // uncompressed text
+            [1, 0, rest @ ..] => after_nul(after_nul(rest)?)?, // language and translated keyword
+            _ => return Err(invalid()),
+        }
+    } else {
+        fields.strip_prefix(&[0]).ok_or_else(invalid)?
+    };
+    // One extra byte distinguishes an exact fit from a longer stream.
+    let decoded = fdeflate::decompress_to_vec_bounded(compressed, *remaining + 1)
+        .map_err(|err| match err {
+            fdeflate::BoundedDecompressionError::OutputTooLarge { .. } => metadata_limit(),
+            _ => invalid(),
+        })?;
+    *remaining = remaining.checked_sub(decoded.len()).ok_or_else(metadata_limit)?;
     Ok(())
 }
 
@@ -228,6 +283,8 @@ fn validate_dimensions(w: u32, h: u32, probe: bool) -> Result<(), EngineError> {
 fn prescan_png(bytes: &[u8], probe: bool) -> Result<(), EngineError> {
     let mut offset = 8usize;
     let mut saw_ihdr = false;
+    let mut remaining = MAX_METADATA_BYTES;
+    let mut ancillary_count = 0;
 
     while offset < bytes.len() {
         if bytes.len() - offset < 12 {
@@ -301,7 +358,16 @@ fn prescan_png(bytes: &[u8], probe: bool) -> Result<(), EngineError> {
             }
             saw_ihdr = true;
         } else {
+            if kind[0].is_ascii_lowercase() {
+                ancillary_count += 1;
+                if ancillary_count > MAX_ANCILLARY_CHUNKS {
+                    return Err(metadata_limit());
+                }
+            }
             match kind {
+                b"iCCP" | b"zTXt" | b"iTXt" => {
+                    charge_png_metadata(kind, &bytes[data_start..data_end], &mut remaining)?;
+                }
                 b"acTL" | b"fcTL" | b"fdAT" => {
                     return Err(EngineError::new(
                         ErrorCode::Input,
@@ -345,15 +411,68 @@ mod tests {
     use image::{ExtendedColorType, ImageEncoder, codecs::{jpeg::JpegEncoder, png::PngEncoder}};
 
     #[test]
+    fn png_profile_is_preserved_and_bounded_before_probe_or_render() {
+        use silverfox_core::{bake::Space, export::icc};
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("tagged.png");
+        for profile in [icc(Space::DisplayP3), vec![0; MAX_METADATA_BYTES + 1]] {
+            let mut bytes = Vec::new();
+            let mut encoder = PngEncoder::new(&mut bytes);
+            encoder.set_icc_profile(profile.clone()).unwrap();
+            encoder.write_image(&[20, 80, 100], 1, 1, ExtendedColorType::Rgb8).unwrap();
+            assert!(bytes.len() < MAX_ENCODED_BYTES as usize);
+            fs::write(&file, bytes).unwrap();
+            for probe in [true, false] {
+                if profile.len() > MAX_METADATA_BYTES {
+                    assert_eq!(decoder(&file, probe).err().unwrap().code, ErrorCode::Limit);
+                } else {
+                    let mut dec = decoder(&file, probe).unwrap();
+                    assert_eq!(dec.icc_profile().unwrap().unwrap(), profile);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compressed_png_metadata_shares_a_budget() {
+        let mut left = 64;
+        for (kind, header) in [(b"zTXt", &b"note\0\0"[..]), (b"iTXt", b"note\0\x01\0en\0name\0")] {
+            let mut chunk = header.to_vec();
+            chunk.extend(fdeflate::compress_to_vec(&[0; 32]));
+            charge_png_metadata(kind, &chunk, &mut left).unwrap();
+        }
+        assert_eq!(left, 0);
+        let mut profile = b"icc\0\0".to_vec();
+        profile.extend(fdeflate::compress_to_vec(&[0; 1024]));
+        assert_eq!(charge_png_metadata(b"iCCP", &profile, &mut left).unwrap_err().code, ErrorCode::Limit);
+        for data in [&b"nosplit"[..], b"x\0", b"x\0\x01", b"x\0\0bad"] {
+            assert!(charge_png_metadata(b"iCCP", data, &mut left).is_err());
+        }
+        assert!(charge_png_metadata(b"iTXt", b"x\0\x01\0en\0", &mut left).is_err());
+    }
+
+    #[test]
+    fn jpeg_icc_limit_counts_all_segments() {
+        let mut bytes = vec![0xff, 0xd8];
+        for index in 1..=65 {
+            bytes.extend_from_slice(b"\xff\xe2\xff\xffICC_PROFILE\0");
+            bytes.extend_from_slice(&[index, 65]);
+            bytes.resize(bytes.len() + 65535 - 16, 0);
+        }
+        bytes.extend_from_slice(&[0xff, 0xda, 0, 2, 0xff, 0xd9]);
+        assert_eq!(has_jpeg_end(&bytes).unwrap_err().code, ErrorCode::Limit);
+    }
+
+    #[test]
     fn sampling_limits_do_not_relax_render_limits() {
-        for (w, h) in [(3001, 2000), (8193, 12), (8000, 8000)] {
+        for (w, h) in [(5000, 2501), (8193, 12), (8000, 8000)] {
             assert!(validate_dimensions(w, h, true).is_ok());
             assert!(validate_dimensions(w, h, false).is_err());
         }
         for (w, h) in [(0, 12), (16385, 1), (8000, 8001), (u32::MAX, u32::MAX)] {
             assert!(validate_dimensions(w, h, true).is_err());
         }
-        assert!(validate_dimensions(3000, 2000, false).is_ok());
+        assert!(validate_dimensions(5000, 2500, false).is_ok());
     }
 
     #[test]
@@ -394,11 +513,11 @@ mod tests {
             0x56, 0xff, 0xff, 0xd9, 0x78,
         ];
         for end in 0..data.len() - 1 {
-            assert!(!has_jpeg_end(&data[..end]));
+            assert!(!has_jpeg_end(&data[..end]).unwrap());
         }
-        assert!(has_jpeg_end(&data));
+        assert!(has_jpeg_end(&data).unwrap());
         for length in [0, 1, 9, 255] {
-            assert!(!has_jpeg_end(&[0xff, 0xd8, 0xff, 0xda, 0, length, 0xff, 0xd9]));
+            assert!(!has_jpeg_end(&[0xff, 0xd8, 0xff, 0xda, 0, length, 0xff, 0xd9]).unwrap());
         }
     }
 

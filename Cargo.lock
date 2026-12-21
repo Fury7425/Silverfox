@@ -3308,6 +3308,7 @@ dependencies = [
 name = "silverfox-mobile"
 version = "0.1.0"
 dependencies = [
+ "fdeflate",
  "image",
  "jni",
  "rayon",

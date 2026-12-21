@@ -1,6 +1,8 @@
 package org.silverfox.mobile;
 
+import android.app.ActivityManager;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -18,7 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** Worker-only SAF operations. Only the private staged copy can be replaced by a sample. */
+/** Worker-only SAF operations. The staged original is read-only throughout its lifetime. */
 final class PhotoFiles {
     private PhotoFiles() {}
 
@@ -53,6 +55,15 @@ final class PhotoFiles {
         }, signal::cancel);
     }
 
+    static String savedName(ContentResolver resolver, Uri uri) {
+        return PhotoImport.optionalName(() -> {
+            String[] columns = {OpenableColumns.DISPLAY_NAME};
+            try (Cursor cursor = resolver.query(uri, columns, null, null, null)) {
+                return cursor != null && cursor.moveToFirst() ? metadata(cursor, columns[0]) : null;
+            }
+        });
+    }
+
     private static String metadata(Cursor cursor, String column) {
         int index = cursor.getColumnIndex(column);
         String value = index < 0 ? null : cursor.getString(index);
@@ -63,7 +74,18 @@ final class PhotoFiles {
         return new PhotoPlan(Native.inspectInput(file.getAbsolutePath()));
     }
 
-    static Bitmap decode(File file, PhotoPlan plan, boolean preview) throws IOException {
+    static long budget(Context context) {
+        ActivityManager manager = context.getSystemService(ActivityManager.class);
+        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        if (info.lowMemory) return 0;
+        return PhotoPlan.budget(info.availMem, info.threshold, info.totalMem,
+                manager.getMemoryClass(), manager.isLowRamDevice());
+    }
+
+    static Bitmap decode(File file, PhotoPlan plan, int sample) throws IOException {
+        if (sample <= 0 || !plan.validSample(sample, (plan.orientedWidth() + sample - 1) / sample,
+                (plan.orientedHeight() + sample - 1) / sample)) throw new IOException("Unsafe sample");
         String path = file.getAbsolutePath();
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds = true;
@@ -74,7 +96,7 @@ final class PhotoFiles {
         }
         opts.inJustDecodeBounds = false;
         opts.inScaled = false;
-        opts.inSampleSize = plan.sample(preview);
+        opts.inSampleSize = sample;
         opts.inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
         Bitmap pixels = BitmapFactory.decodeFile(path, opts);
         if (pixels == null) throw new IOException("Cannot decode photo");
@@ -88,29 +110,47 @@ final class PhotoFiles {
             Matrix matrix = new Matrix();
             matrix.setValues(plan.matrix());
             oriented = Bitmap.createBitmap(pixels, 0, 0, pixels.getWidth(), pixels.getHeight(), matrix, false);
+            if (!plan.validSample(sample, oriented.getWidth(), oriented.getHeight())) {
+                if (oriented != pixels) oriented.recycle();
+                oriented = null;
+                throw new IOException("Unexpected sample dimensions");
+            }
             return oriented;
         } finally {
             if (oriented != pixels) pixels.recycle();
         }
     }
 
-    static File reduce(File original, PhotoPlan plan) throws IOException, WireModels.WireException {
+    static File reduce(File original, PhotoPlan plan, int sample) throws IOException {
         File copy = File.createTempFile("sample-", ".jpg", original.getParentFile());
         boolean success = false;
         try {
-            Bitmap pixels = decode(original, plan, false);
+            Bitmap pixels = decode(original, plan, sample);
             try (FileOutputStream out = new FileOutputStream(copy)) {
                 if (!pixels.compress(Bitmap.CompressFormat.JPEG, 95, out)) throw new IOException("Sample failed");
             } finally {
                 pixels.recycle();
             }
-            PhotoPlan result = inspect(copy);
-            if (result.oversized || result.orientation != 1) throw new IOException("Invalid sample");
             success = true;
             return copy;
         } finally {
             if (!success) copy.delete();
         }
+    }
+
+    // Never decode a full export just to display it.
+    static Bitmap display(File output, WireModels.RenderResult result) throws IOException {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(output.getPath(), opts);
+        if (opts.outWidth != result.width || opts.outHeight != result.height
+                || !"image/jpeg".equals(opts.outMimeType)) throw new IOException("Invalid output size");
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = 1;
+        while (Math.max(result.width, result.height) > 1536 * opts.inSampleSize) opts.inSampleSize *= 2;
+        Bitmap after = BitmapFactory.decodeFile(output.getPath(), opts);
+        if (after == null) throw new IOException("Cannot decode result");
+        return after;
     }
 
     // Browsing a finished batch must not depend on the provider returning the same

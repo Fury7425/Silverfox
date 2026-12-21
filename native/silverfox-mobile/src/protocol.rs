@@ -189,6 +189,10 @@ pub struct RenderRequest {
     pub print: RequiredNullableString,
     pub grade: usize,
     pub seed: i32,
+    /// Only statistical renders can request the entire supplied raster.
+    /// Omission preserves the v1 preview contract for existing clients.
+    #[serde(default, rename = "fullResolution")]
+    pub full_resolution: bool,
 }
 
 impl RenderRequest {
@@ -214,6 +218,12 @@ impl RenderRequest {
             return Err(EngineError::new(
                 ErrorCode::BadRequest,
                 "unsupported request version: expected v = 1",
+            ));
+        }
+        if self.full_resolution && self.mode != RenderMode::Statistical {
+            return Err(EngineError::new(
+                ErrorCode::BadRequest,
+                "full resolution is only available for statistical photos",
             ));
         }
         if self.film.trim().is_empty() {

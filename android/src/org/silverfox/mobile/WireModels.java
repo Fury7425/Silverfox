@@ -409,10 +409,13 @@ public final class WireModels {
             return v;
         }
 
-        public String toJson() {
+        public String toJson() { return toJson(false); }
+
+        String toJson(boolean fullResolution) {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("v", Integer.valueOf(WIRE_VERSION));
             m.put("mode", mode);
+            if (fullResolution) m.put("fullResolution", true);
             m.put("film", film);
             m.put("development", Integer.valueOf(development));
             m.put("ev", Double.valueOf(ev));

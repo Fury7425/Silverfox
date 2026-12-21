@@ -81,7 +81,7 @@ public final class HostSmoke {
                 File big = tempDir.resolve("large." + format).toFile();
                 ImageIO.write(new BufferedImage(3001, 2000, BufferedImage.TYPE_INT_RGB), format, big);
                 header = requireOkEnvelope(Native.inspectInput(big.getPath()), "large " + format);
-                check(reqBoolean(header, "oversized") && reqInt(header, "height") == 2000, "large image");
+                check(!reqBoolean(header, "oversized") && reqInt(header, "height") == 2000, "large image");
             }
 
             // 3. Statistical mode ("Develop", <= 1024 px)

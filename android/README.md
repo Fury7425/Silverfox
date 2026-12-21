@@ -13,11 +13,30 @@ Offline-only Android application for Silverfox built directly with the Android S
 
 ## Photo workflow
 
-- Choose up to 64 documents. A single selection shows an oriented preview. Choose **Develop photo** or **Preview crystals** to render. Tabs never start work and preserve the current result, even while processing. Editing film settings invalidates it.
-- Hold the image for the sampled original, framed to the central 1 mm square for an inspection. **Apply crop** enables saving the existing 250 × 250 JPEG. Switching back to Develop and explicitly processing uses the full staged input with the selected settings.
-- Crystal progress counts finished dye-layer area across the native tiles. The estimate uses elapsed time since dye work began and appears after two measurements. Calibration, decoding and finishing have no measured fraction. Cancellation suppresses late output immediately. A running native call may finish before the worker takes the next job.
-- A batch uses one settings snapshot and processes one input at a time. Choose whether to reduce or skip oversized inputs. **Review results** loads individual successes from disk. **Retry remaining** leaves completed files intact and uses the original settings. Apply crystal crops before exporting. **Save ZIP** writes successful JPEGs with numbered names through the system picker. **Edit batch** clears results after confirmation and retains the selected URIs.
-- Cancelling the save picker or failing to write leaves the results available. Retry picks a fresh destination. Use a provider that supports read/write file descriptors and reports a new empty file. A failed provider write may leave an incomplete document. The app never truncates or deletes it. Batch URIs and results live for the current session, including rotation. They are not durable across process death or cache eviction.
+**Choose photo → Develop photo → Save Full Resolution → choose a folder and tap Save in Android’s picker.** Develop shows a preview. No file is saved until the destination stream closes successfully. The confirmation uses the provider’s display name when available.
+
+Choose one to 64 JPEG or opaque static PNG documents. The picker reads each original into private storage without modifying the provider file. A single selection opens an oriented preview.
+
+- **Develop photo → Save Full Resolution** makes a statistical preview, then renders the whole staged original at its oriented pixel dimensions for the first save. The preview is at most 1024 px on its long edge. If native size exceeds the current safety budget, **Save Smaller Photo** shows the proposed maximum dimensions and asks for consent. Cancel keeps the preview and original. A smaller export samples the original afresh and develops that entire sample. Neither save path enlarges or copies a preview. After a memory-related reduction, **Choose export size** rechecks available memory and offers full resolution alongside the cached smaller JPEG when possible. Cancelling or failing a full render preserves that smaller copy.
+- **Inspect Crystals → Render Crystal Patch** is optional and works before or after Develop. **Save Patch** copies the existing 250 × 250 JPEG. **Keep Patch** marks it for this session without saving a file. Inspection always uses the central 1 × 1 mm on a 36 mm frame, at 4 µm per output pixel. There is no movable crop or whole-photo crystal effect. Very narrow panoramas can lack room for this square.
+- Hold still with one finger to compare the sampled original at the same position and scale. A patch comparison uses the matching central square. Pinch to zoom between fit and 8×, drag to pan, and double tap to reset. Dragging, another pointer, cancellation and leaving the view end comparison. Zoom and pan only affect the display.
+- Each selection has separate photo and patch results keyed by the settings that affect them. A tab change never renders, including during a job. Grain strength affects only the photo. A stock, development, exposure, print, grade or seed change invalidates both. New selections invalidate both even if the display names match. Cached exports survive a cancelled picker and a failed destination write. Missing or damaged outputs require an explicit new render.
+- Crystal progress counts completed dye-layer area across native tiles. The estimate uses elapsed time since dye work began and appears after two measurements. Decoding, calibration and finishing have no measured fraction. Cancellation suppresses late output immediately. A running native call may finish before the worker takes the next job.
+
+### Batches
+
+**Develop batch** uses a single settings snapshot and renders one original at a time directly to an export JPEG. Choose **Use smaller copies** to allow source sampling only where necessary or **Skip large photos** to omit those items. Reduced items show their dimensions and have a `smaller-` filename marker. Under acute memory pressure a job may fail until memory becomes available. Patch batches produce only the fixed central patches.
+
+**Review results** samples cached outputs for display and marks missing or damaged JPEGs for retry. **Retry remaining** keeps successes intact. **Save Photos ZIP** or **Save Patches ZIP** writes only successful items from that tab, with numbered names. **Edit batch** clears both sets after confirmation and retains the selected URIs. The provider is read again for a new batch run or an unfinished item.
+
+Use a destination provider with read/write file descriptors and a fresh empty file. A failed write can leave an incomplete document. The app never truncates or deletes it. Retry picks a new destination. Rotation retains the session. Process death and cache eviction can remove results or temporary URI access.
+
+### Grain and New sample
+
+The circular **?** beside **New sample** explains the seed. Pressing New sample changes only the nonzero signed seed. Stock, exposure, development, paper, grade and grain strength stay fixed. The next explicit render uses that seed. Repeating identical settings at the same resolution is deterministic.
+
+- For **Develop**, `Params.seed` enters `normal(x, y, layer, seed)` in `core/src/render.rs`. The renderer filters that noise and scales it by grain strength and the film’s grain data. Zero strength or absent grain data makes the seed immaterial to photo pixels. Preview and full-size renders use different pixel grids.
+- For **Inspect Crystals**, `inspect_crystals` passes the seed through `picture_with_progress` to `Emulsion::patch` in `core/src/crystals.rs`. Layer, coat, crystal class and cell coordinates determine the Poisson draws for developed crystals. The seed changes that realization. Grain strength is ignored. The reported total crystal count comes from emulsion density and area.
 
 ## Building the APK (`android/build.sh`)
 
@@ -39,29 +58,24 @@ CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false \
 
 Output: `android/build/Silverfox-debug.apk` (16 KiB page-aligned via `zipalign -P 16` and signed with a debug keystore kept outside the tracked repository under `${XDG_DATA_HOME:-$HOME/.local/share}/silverfox-android/debug.keystore`).
 
-## Host JVM Smoke Test
+## Release and headless checks
 
-Tests the production `org.silverfox.mobile.Native` JNI bridge against a synthetic generated PNG in both `statistical` and `crystal` modes plus wire error handling (no mock runtime):
+Run from the repository root with JDK 17 and the pinned Rust toolchain. These checks use generated images and the production host JNI library. The workflow test uses ImageIO source subsampling in place of Android BitmapFactory. It exercises separate preview, full photo and patch outputs, a mixed-size ZIP, source integrity, stale results, failed imports, cancellation, gesture math and ETA.
 
-```sh
-CARGO_BUILD_JOBS=1 cargo +1.95.0 build --release --locked -p silverfox-mobile
-javac -source 8 -target 8 -d /tmp/sf-smoke \
-  android/src/org/silverfox/mobile/Native.java \
-  android/tests/HostSmoke.java
-
-java -Djava.library.path=target/release -cp /tmp/sf-smoke HostSmoke profiles
-```
-
-The workflow suite uses production JNI with synthetic images to exercise generation changes, inspection acceptance, mixed batches, ZIP failure/retry, sample limits, orientation transforms and ETA. Run from the repository root after the host library build above.
-
-```sh
+```bash
+export CARGO_BUILD_JOBS=1 CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 J=android/src/org/silverfox/mobile
-javac --release 8 -d android/build/workflow "$J"/{Native,Json,WireModels,InputMedia,PhotoImport,PhotoPlan,PhotoWorkflow,RenderSettings,CrystalProgress}.java android/tests/WorkflowSmoke.java
-java -Xcheck:jni -Djava.library.path=target/release -cp android/build/workflow org.silverfox.mobile.WorkflowSmoke profiles
-CARGO_BUILD_JOBS=1 cargo +1.95.0 test --release --locked -p silverfox-mobile -- --test-threads=1
+cargo +1.95.0 test --release --locked -p silverfox-mobile -- --test-threads=1
+cargo +1.95.0 build --release --locked -p silverfox-mobile --lib
+javac --release 8 -d android/build/host "$J/Native.java" android/tests/HostSmoke.java
+java -Xcheck:jni -Djava.library.path="$CARGO_TARGET_DIR/release" -cp android/build/host HostSmoke profiles
+javac --release 8 -d android/build/workflow "$J"/{Native,Json,WireModels,InputMedia,PhotoImport,PhotoPlan,PhotoRender,PhotoWorkflow,RenderSettings,CrystalProgress,PreviewGesture,Strings}.java android/tests/WorkflowSmoke.java
+java -Xmx256m -Xcheck:jni -Djava.awt.headless=true -Djava.library.path="$CARGO_TARGET_DIR/release" -cp android/build/workflow org.silverfox.mobile.WorkflowSmoke profiles
+javac --release 8 -cp "$ANDROID_SDK_ROOT/platforms/android-35/android.jar" -d android/build/check "$J"/*.java
 ```
 
-On Android, also check process recreation with the picker open (latest selection loads once without rendering), cancellation of a stalled provider pipe followed by a fresh selection, picker cancellation and reselect after two corrupt files, rotated and mirrored large JPEG/PNG sampling, press/release and scroll cancellation, rotation mid-render, Apply across tabs, and a mixed batch saved to local storage after cancelling the first destination.
+On a device, verify rotated and mirrored large JPEG/PNG sampling, pressure-dependent offers, peak memory, the system picker, a stalled provider, switching modes while processing, rotation, press/release, pinch and pan inside the scroll view, TalkBack focus on **?**, and a mixed batch saved after cancelling the first destination.
 
 ## Host Swing Fallback
 
@@ -84,6 +98,12 @@ java -Djava.library.path=target/release -cp /tmp/sf-host HostPreviewApp profiles
 
 ## Scope and limits
 
-The mobile build accepts finished JPEG and opaque, static PNG images up to 20 MiB each. The renderer accepts up to 6 megapixels and 8192 pixels per dimension. A header-only preflight accepts up to 64 megapixels and 16384 pixels per side for optional sampling. With consent, Android decodes a power-of-two sample, applies EXIF orientation and saves an sRGB JPEG95 working copy in private cache. This can change color and fine detail. The source stays untouched. RAW/DNG needs separate mobile decoder and device validation; the desktop default RAW support is unchanged. Development is a 1024 px maximum full-image preview. Crystal inspection is an exportable **central 1 × 1 mm** crop with **4 µm output pixels** (250 × 250), not a full-frame crystal render. High-resolution inputs temporarily require full-image decode and linear-light buffers before downsampling; ARM64 memory and latency must be measured on-device.
+The `org.silverfox.mobile` app (version code 3) accepts JPEG and opaque static PNG files up to 20 MiB. Header checks reject dimensions above 16,384 px per axis or 64 MP, incomplete containers, alpha and animation before full pixel allocation. RAW/DNG is unsupported. Android checks the device budget against a 48 MiB reserve plus six bytes per source pixel for codec scratch space, then samples inputs above 2048 px on the long edge by powers of two before native preview resizing. The separate before image is sampled above 1536 px. Sampled working copies use sRGB JPEG95, which can change color and fine detail. These temporary files are separate from the pristine staged input.
+
+The mobile bridge checks metadata before decoder construction. It limits JPEG ICC segments to 4 MiB in total. PNG profiles and compressed text share a 4 MiB decompressed budget, with at most 1024 ancillary chunks per PNG. Accepted color profiles pass through unchanged to the decoder.
+
+The native raster ceiling is 12.5 MP, 8192 px per axis and 80 MiB for decoded input. Android additionally estimates the linear RGB, dye, exposure and padded FFT buffers for the actual aspect ratio. It budgets at most half the available RAM above the OS reserve, one fifth of physical RAM, four times Android’s app memory class, and 1536 MiB (256 MiB on low-RAM devices), taking the smallest bound. These estimates need on-device validation. A device reporting low memory postpones full-photo work.
+
+The v1 render request defaults to preview size. Only `statistical` accepts `"fullResolution": true`. This renders every pixel of the supplied oriented raster. The bridge rejects over-limit input before allocating the raster. Android chooses either the original or an explicitly authorized source sample, checks its dimensions and verifies that source, working and output dimensions agree. The output is an sRGB JPEG95 with orientation baked into its pixels. Camera metadata is not copied.
 
 Silverfox models its own film-stock profiles and simulates layer exposure, halation, and development. This is independent of AaronFilm: no original camera capture, proprietary film-stock equivalence, full 14.7-billion-crystal claim, or custom inverted-wavelength stock. The bundled profile data and source notices are exposed in-app; local debug builds are not a grant to redistribute the app.

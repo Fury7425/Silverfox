@@ -34,6 +34,15 @@ final class UiStyle {
         return gd;
     }
 
+    static Drawable help(Context ctx, ThemePalette p) {
+        int radius = dp(ctx, 14);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, rect(p.pressedBg, p.focusRing, dp(ctx, 2), radius));
+        states.addState(new int[]{android.R.attr.state_focused}, rect(p.lift, p.focusRing, dp(ctx, 2), radius));
+        states.addState(new int[]{}, rect(p.lift, p.sub, dp(ctx, 1), radius));
+        return new android.graphics.drawable.InsetDrawable(states, dp(ctx, 10));
+    }
+
     static StateListDrawable button(
             Context ctx,
             ThemePalette palette,

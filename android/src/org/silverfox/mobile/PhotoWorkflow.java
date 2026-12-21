@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
 import java.util.zip.ZipEntry;
@@ -14,7 +15,43 @@ import java.util.zip.ZipOutputStream;
 /** Serialized by RenderController. A tab selects the next action, never the meaning of existing bytes. */
 final class PhotoWorkflow {
     static final int MAX_SELECTION = 64;
-    enum Status { WAITING, WORKING, FAILED, SKIPPED, CANCELLED, READY, REDUCED }
+    enum Status { WAITING, WORKING, FAILED, SKIPPED, CANCELLED, PREVIEW, READY, REDUCED }
+
+    // Picker and worker tokens must never alias across modes or selections.
+    private static final AtomicLong IDS = new AtomicLong();
+
+    /** One pair per immutable selection. A tab only changes which slot the UI reads. */
+    static final class Session {
+        final PhotoWorkflow photo = new PhotoWorkflow();
+        final PhotoWorkflow patch = new PhotoWorkflow();
+        PhotoWorkflow selected = photo;
+
+        Session() { patch.settings = photo.settings.withMode(WireModels.MODE_CRYSTAL); }
+
+        void select(RenderSettings settings) {
+            photo.edit(settings.withMode(WireModels.MODE_STATISTICAL));
+            patch.edit(settings.withMode(WireModels.MODE_CRYSTAL));
+            selected = WireModels.MODE_CRYSTAL.equals(settings.mode) ? patch : photo;
+        }
+
+        void reset(int count) {
+            photo.reset(count);
+            patch.reset(count);
+        }
+
+        List<Item> all() {
+            List<Item> items = photo.snapshot();
+            items.addAll(patch.snapshot());
+            return items;
+        }
+
+        boolean locked() {
+            return photo.batch() && (photo.running || patch.running
+                    || photo.successes() > 0 || patch.successes() > 0);
+        }
+
+        PhotoWorkflow active() { return photo.running ? photo : patch.running ? patch : null; }
+    }
 
     static final class Item {
         final String name;
@@ -72,7 +109,7 @@ final class PhotoWorkflow {
 
     RenderSettings settings = RenderSettings.defaults();
     RenderSettings request;
-    long generation = 1;
+    long generation = IDS.incrementAndGet();
     boolean running;
     private boolean accepted;
     private final List<Item> items = new ArrayList<>();
@@ -88,7 +125,7 @@ final class PhotoWorkflow {
 
     // Called on a new selection, an edit, or an explicit new run. The caller owns file cleanup.
     void reset(int count) {
-        generation++;
+        generation = IDS.incrementAndGet();
         request = null;
         running = accepted = false;
         items.clear();
@@ -96,17 +133,41 @@ final class PhotoWorkflow {
     }
 
     boolean edit(RenderSettings next) {
-        boolean changed = !settings.withMode(next.mode).equals(next);
+        boolean changed = !settings.sameRender(next);
         settings = next;
         if (changed) reset(items.size());
         return changed;
     }
 
+    boolean previewReady() {
+        return items.size() == 1 && items.get(0).status == Status.PREVIEW && request != null
+                && request.sameRender(settings) && !running;
+    }
+
+    void cancelPreparation() { generation = IDS.incrementAndGet(); }
+
+    boolean cachedSmaller() {
+        return items.size() == 1 && items.get(0).status == Status.REDUCED && exportable(generation);
+    }
+
+    boolean completePhoto(long id, Item photo) {
+        // An upgrade replaces the cached smaller file only once the full render succeeds.
+        boolean upgrade = cachedSmaller() && photo.status == Status.READY;
+        if (generation != id || (!previewReady() && !upgrade) || crystal() || photo.output == null
+                || (photo.status != Status.READY && photo.status != Status.REDUCED)) return false;
+        items.set(0, photo);
+        return true;
+    }
+
+    boolean complete() {
+        return previewReady() || (!items.isEmpty() && successes() == items.size());
+    }
+
     long start(boolean retry) {
-        if (running || items.isEmpty()) throw new IllegalStateException();
+        if (running || items.isEmpty() || complete() || (!retry && successes() > 0)) throw new IllegalStateException();
         if (retry) {
             if (request == null) throw new IllegalStateException();
-            generation++;
+            generation = IDS.incrementAndGet();
             for (int i = 0; i < items.size(); i++) {
                 Item item = items.get(i);
                 if (item.output == null) items.set(i, new Item(item.name, Status.WAITING, null, ""));
@@ -124,6 +185,8 @@ final class PhotoWorkflow {
 
     boolean record(long id, int index, Item item) {
         if (!active(id) || items.get(index).output != null) return false;
+        if (item.status == Status.PREVIEW && (batch() || crystal() || item.output != null)) return false;
+        if (item.result != null && !request.mode.equals(item.result.mode)) return false;
         items.set(index, item);
         return true;
     }
@@ -156,7 +219,7 @@ final class PhotoWorkflow {
             Item old = items.get(index);
             items.set(index, new Item(old.name, Status.FAILED, null, "Cached result missing or damaged"));
         }
-        if (!indices.isEmpty()) generation++;
+        if (!indices.isEmpty()) generation = IDS.incrementAndGet();
     }
 
     boolean needsApply() { return !running && crystal() && !accepted && successes() > 0; }
@@ -165,8 +228,17 @@ final class PhotoWorkflow {
     }
 
     boolean exportable(long id) {
-        return id == generation && !running && accepted && successes() > 0
-                && request.equals(settings.withMode(request.mode));
+        return id == generation && !running && successes() > 0 && request.sameRender(settings);
+    }
+
+    static void writeAndClose(List<Item> items, RenderSettings request, OutputStream stream) throws IOException {
+        if (items.size() > 1) {
+            writeZip(items, request, stream); // ZipOutputStream also closes its destination.
+        } else {
+            try (OutputStream out = stream) {
+                items.get(0).copyTo(out);
+            }
+        }
     }
 
     static void writeZip(List<Item> items, RenderSettings request, OutputStream stream) throws IOException {
@@ -177,6 +249,7 @@ final class PhotoWorkflow {
                 if (item.output == null) continue;
                 String name = InputMedia.suggestedExportFilename(item.name, request.filmId,
                         WireModels.MODE_CRYSTAL.equals(request.mode));
+                if (item.status == Status.REDUCED) name = "smaller-" + name;
                 zip.putNextEntry(new ZipEntry((i + 1) + "-" + name));
                 item.copyTo(zip);
                 zip.closeEntry();

@@ -299,7 +299,7 @@ public final class InputMedia {
             }
         }
         String suffix = (filmId != null && !filmId.isEmpty()) ? ("_" + filmId) : "";
-        String modeTag = crystalMode ? "_crystals_crop" : "";
+        String modeTag = crystalMode ? "_crystal_patch" : "";
         return stem + suffix + modeTag + ".jpg";
     }
 }

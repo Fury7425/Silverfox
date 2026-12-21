@@ -38,7 +38,7 @@ import java.util.Map;
 
 /**
  * Plain Android framework Activity implementing Silverfox's film simulation workflow:
- * offline SAF select/save, Develop (up to 1024 px) and Inspect crystals (central 1 mm, 4 µm/px),
+ * offline SAF select/save, Develop (sampled preview and full photo) and Inspect crystals (central 1 mm, 4 µm/px),
  * physical control order (Camera -> Film -> Print), EN/KO copy, Silver/Dark body themes,
  * full keyboard focus navigation, and rotation retention.
  */
@@ -104,7 +104,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView renderMetaView;
     private TextView patchCaptionView;
 
-    private Button processButton, applyButton, editBatchButton, declineButton, reviewButton;
+    private Button processButton, applyButton, editBatchButton, reviewButton;
     private TextView batchStatus;
     private ProgressBar crystalBar;
     private LinearLayout busyBanner;
@@ -146,7 +146,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView grainCrystalNoticeView;
     private TextView seedLabelView;
     private TextView seedValueView;
-    private Button nextSeedButton;
+    private Button nextSeedButton, sampleInfoButton;
     private TextView seedHelpView;
 
     private LinearLayout printCard;
@@ -345,7 +345,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             return;
         }
         RenderController.UiSnapshot current = controller.snapshot();
-        if (current.batch && current.successes > 0) {
+        if (current.locked) {
             confirmDiscard(() -> controller.select(photos));
         } else {
             controller.select(photos);
@@ -709,9 +709,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
         applyButton = makeSegmentButton();
         applyButton.setOnClickListener(v -> controller.apply(lastSnapshot.currentGeneration));
         actions.addView(applyButton);
-        declineButton = makeSegmentButton();
-        declineButton.setOnClickListener(v -> controller.cancelActiveRender());
-        actions.addView(declineButton);
         editBatchButton = makeSegmentButton();
         editBatchButton.setOnClickListener(v -> {
             long id = lastSnapshot.currentGeneration;
@@ -1014,20 +1011,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
         seedRow.addView(seedTextCol);
 
         nextSeedButton = makeActionButton();
-        nextSeedButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                RenderController.UiSnapshot snap = controller.snapshot();
-                RenderSettings cur = snap.settings;
-                int next = cur.seed == Integer.MAX_VALUE ? 1 : (cur.seed + 1);
-                if (next == 0) {
-                    next = 1;
-                }
-                controller.updateSettings(new RenderSettings(
-                        cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, cur.grade, next
-                ));
-            }
-        });
+        nextSeedButton.setOnClickListener(v -> controller.updateSettings(controller.snapshot().settings.newSample()));
+        sampleInfoButton = makeActionButton();
+        int target = UiStyle.dp(this, 48);
+        sampleInfoButton.setLayoutParams(new LinearLayout.LayoutParams(target, target));
+        sampleInfoButton.setPadding(0, 0, 0, 0);
+        sampleInfoButton.setGravity(Gravity.CENTER);
+        sampleInfoButton.setText("?");
+        sampleInfoButton.setOnClickListener(v -> showSimpleDialog(str().nextSeed, str().sampleExplanation()));
+        seedRow.addView(sampleInfoButton);
         seedRow.addView(nextSeedButton);
         filmCard.addView(seedRow);
 
@@ -1285,6 +1277,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
         seedHelpView.setTextColor(p.sub);
         styleButton(nextSeedButton, p, false, false);
         nextSeedButton.setText(w.nextSeed);
+        sampleInfoButton.setTextColor(p.ink);
+        sampleInfoButton.setContentDescription(w.sampleInfo());
+        sampleInfoButton.setTooltipText(w.sampleInfo());
+        sampleInfoButton.setBackground(UiStyle.help(this, p));
 
         printCard.setBackground(UiStyle.panel(this, p.lift, p.line, 12));
         printSectionTitle.setText(w.sectionPrint);
@@ -1387,12 +1383,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
             // Save button enabled only when the current generation's render matches active settings and controller is idle
             boolean idle = snap.busy == RenderController.BusyState.IDLE;
-            boolean selectable = snap.catalog != null && snap.busy != RenderController.BusyState.SAVING;
-            openButton.setEnabled(selectable);
-            emptyOpenButton.setEnabled(selectable);
+            openButton.setEnabled(snap.canChoose);
+            emptyOpenButton.setEnabled(snap.canChoose);
+            styleButton(openButton, p, true, false);
+            styleButton(emptyOpenButton, p, true, false);
             saveButton.setEnabled(snap.canSave);
-            saveButton.setText(snap.batch ? w.saveZip() : w.savePhoto);
-            saveButton.setContentDescription(saveButton.getText());
+            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(crystalMode, snap.batch, snap.reduced);
+            saveButton.setText(saveLabel);
+            saveButton.setContentDescription(saveLabel);
             styleButton(saveButton, p, false, false);
 
             // Mode toggle styling
@@ -1400,22 +1398,20 @@ public final class MainActivity extends Activity implements RenderController.Lis
             styleChip(modeCrystalButton, p, crystalMode, false);
             modeDevelopButton.setSelected(!crystalMode);
             modeCrystalButton.setSelected(crystalMode);
-            modeHelpView.setText(crystalMode ? w.modeCrystalsHelp : w.modeDevelopHelp);
+            modeHelpView.setText(w.workflow(crystalMode, snap.batch, saveLabel));
 
-            controlsPanel.setVisibility(snap.locked || snap.offer != null || snap.busy == RenderController.BusyState.SAVING
+            controlsPanel.setVisibility(snap.locked || snap.busy == RenderController.BusyState.PREPARING_PHOTO
+                    || snap.busy == RenderController.BusyState.SAVING
                     || snap.busy == RenderController.BusyState.IMPORTING_PHOTO ? View.GONE : View.VISIBLE);
-            boolean retry = snap.batch && snap.request != null && snap.successes > 0;
-            processButton.setText(snap.offer != null ? w.reduce() : retry ? w.retryRemaining()
+            boolean retry = snap.batch && snap.request != null;
+            processButton.setText(retry ? w.retryRemaining()
                     : w.process(crystalMode, snap.batch));
-            processButton.setVisibility(retry && snap.successes == snap.items.size() ? View.GONE : View.VISIBLE);
+            processButton.setVisibility(snap.complete ? View.GONE : View.VISIBLE);
             processButton.setEnabled(idle && (snap.inputFile != null || snap.batch));
             styleButton(processButton, p, true, false);
-            applyButton.setText(w.applyCrop(snap.batch));
-            applyButton.setVisibility(snap.needsApply ? View.VISIBLE : View.GONE);
+            applyButton.setText(w.keepPatch(snap.batch));
+            applyButton.setVisibility(snap.needsApply && idle ? View.VISIBLE : View.GONE);
             styleButton(applyButton, p, true, false);
-            declineButton.setText(w.cancel);
-            declineButton.setVisibility(snap.offer != null ? View.VISIBLE : View.GONE);
-            styleButton(declineButton, p, false, false);
             editBatchButton.setVisibility(snap.locked && idle ? View.VISIBLE : View.GONE);
             editBatchButton.setText(w.editBatch());
             styleButton(editBatchButton, p, false, false);
@@ -1439,16 +1435,19 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 patchCaptionView.setText((renderedStatistical ? w.centerPatchCaption : w.crystalPatchCaption)
                         + (snap.before != null ? " " + w.holdBefore() : "") + (!renderedStatistical && !snap.needsApply && idle ? w.applied() : ""));
                 renderMetaView.setVisibility(View.VISIBLE);
-                renderMetaView.setText((snap.batch ? snap.rendered.name + " · " : "")
-                        + w.formatRenderSummary(snap.rendered.result, catalog));
+                String prefix = snap.batch ? snap.rendered.name + " · " : "";
+                if (!snap.batch && renderedStatistical && snap.plan != null) {
+                    prefix = w.previewSize(snap.plan.orientedWidth(), snap.plan.orientedHeight(),
+                            snap.successes == 0 ? null : snap.items.get(0).result);
+                }
+                renderMetaView.setText(prefix + w.formatRenderSummary(snap.rendered.result, catalog));
             } else {
                 previewView.setRenderedImage(snap.before, null, false, snap.before == null ? w.noPhoto : w.original());
                 boolean empty = snap.inputFile == null && !snap.batch;
-                previewFrame.setVisibility(snap.batch || snap.offer != null ? View.GONE : View.VISIBLE);
+                previewFrame.setVisibility(snap.batch ? View.GONE : View.VISIBLE);
                 emptyStateOverlay.setVisibility(empty ? View.VISIBLE : View.GONE);
                 patchCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
-                patchCaptionView.setText(snap.offer != null ? w.sampleOffer(snap.offer.width, snap.offer.height)
-                        : snap.batch ? w.selection(snap.items.size()) : snap.reduced ? w.sampled() : w.original());
+                patchCaptionView.setText(snap.batch ? w.selection(snap.items.size()) : w.original());
                 renderMetaView.setVisibility(View.GONE);
             }
 
@@ -1473,6 +1472,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
                     case RENDERING_CRYSTAL:
                         busyTextView.setText(w.crystalProgress(snap.fraction, snap.remainingSeconds));
                         break;
+                    case PREPARING_PHOTO:
+                        busyTextView.setText(w.renderingPhoto());
+                        break;
                     case SAVING:
                         busyTextView.setText(w.savingPhoto);
                         break;
@@ -1481,12 +1483,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         break;
                 }
                 if (snap.batch && snap.isRendering()) {
-                    for (int i = 0; i < snap.items.size(); i++) {
-                        if (snap.items.get(i).status == PhotoWorkflow.Status.WORKING) {
-                            busyTextView.setText((i + 1) + " / " + snap.items.size() + " · " + busyTextView.getText());
-                            break;
-                        }
-                    }
+                    busyTextView.setText((snap.workingIndex + 1) + " / " + snap.items.size()
+                            + " · " + busyTextView.getText());
                 }
                 cancelButton.setVisibility(snap.isRendering() || snap.busy == RenderController.BusyState.IMPORTING_PHOTO
                         ? View.VISIBLE : View.GONE);
@@ -1509,7 +1507,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 noticeTextView.setText(w.renderCancelled);
             } else if (snap.noticeKind == RenderController.NoticeKind.SAVED) {
                 noticeBanner.setVisibility(View.VISIBLE);
-                noticeTextView.setText(w.saved());
+                noticeTextView.setText(w.saved(snap.savedName));
             } else {
                 noticeBanner.setVisibility(View.GONE);
             }
@@ -1827,22 +1825,20 @@ public final class MainActivity extends Activity implements RenderController.Lis
         if (draggingEv || draggingGrain) return;
         RenderController.UiSnapshot snap = lastSnapshot;
         long id = snap.currentGeneration;
-        if (snap.offer != null) {
-            controller.approveSample(id);
-        } else if (snap.batch) {
-            boolean retry = snap.successes > 0;
+        if (snap.batch && !WireModels.MODE_CRYSTAL.equals(snap.settings.mode)) {
+            boolean retry = snap.request != null;
             new AlertDialog.Builder(this).setTitle(str().selection(snap.items.size()))
                     .setMessage(str().batchOffer())
                     .setPositiveButton(str().reduce(), (d, which) -> controller.process(id, true, retry))
                     .setNegativeButton(str().skipLarge(), (d, which) -> controller.process(id, false, retry))
                     .setNeutralButton(str().cancel, null).show();
         } else {
-            controller.process(id, false, false);
+            controller.process(id, false, snap.batch && snap.request != null);
         }
     }
 
     private void launchOpenPhotoPicker() {
-        if (!openButton.isEnabled()) return;
+        if (!controller.canChoose()) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1858,11 +1854,41 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
     private void launchSavePhotoPicker() {
         if (draggingEv || draggingGrain) return;
-        if (!controller.beginSavePicker()) {
-            RenderController.UiSnapshot snap = controller.snapshot();
-            if (snap.busy == RenderController.BusyState.IDLE) {
+        RenderController.UiSnapshot snap = controller.snapshot();
+        if (!snap.canSave) {
+            if (snap.busy == RenderController.BusyState.IDLE)
                 showSimpleDialog(str().savePhoto, str().noResultToSave);
+            return;
+        }
+        if (snap.chooseSize) {
+            Strings w = str();
+            WireModels.RenderResult cached = snap.items.get(0).result;
+            String smaller = w.smallerPhoto() + " · " + cached.width + " × " + cached.height;
+            AlertDialog.Builder choice = new AlertDialog.Builder(this).setTitle(w.sizeChoice());
+            if (controller.offerFull()) {
+                String full = w.saveAction(false, false, false) + " · "
+                        + snap.plan.orientedWidth() + " × " + snap.plan.orientedHeight();
+                choice.setItems(new String[]{full, smaller}, (dialog, which) -> {
+                    if (which == 0) controller.upgradeAndSave(snap.currentGeneration);
+                    else controller.beginSavePicker(snap.currentGeneration, 1);
+                });
+            } else {
+                choice.setMessage(w.smallOnly(cached.width, cached.height))
+                        .setPositiveButton(w.smallerPhoto(), (dialog, which) ->
+                                controller.beginSavePicker(snap.currentGeneration, 1));
             }
+            choice.setNegativeButton(w.cancel, null).show();
+            return;
+        }
+        int factor = controller.saveFactor();
+        if (factor > 1) {
+            new AlertDialog.Builder(this).setTitle(str().smallerPhoto())
+                    .setMessage(str().sampleOffer(snap.plan.orientedWidth(), snap.plan.orientedHeight(), factor))
+                    .setPositiveButton(str().smallerPhoto(), (dialog, which) ->
+                            controller.beginSavePicker(snap.currentGeneration, factor))
+                    .setNegativeButton(str().cancel, null).show();
+        } else {
+            controller.beginSavePicker(snap.currentGeneration, factor);
         }
     }
 
@@ -2064,6 +2090,8 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 return w.errFormatNotSupported;
             case INPUT_TOO_LARGE:
                 return w.errFileTooLarge;
+            case CACHE_LOST:
+                return w.cacheLost();
             case INPUT_IO:
                 return w.errReadFailed + formatDetailSuffix(err);
             case ASSETS_OR_CATALOG:

@@ -34,15 +34,19 @@ public final class WorkflowSmoke {
         Path dir = Files.createTempDirectory("silverfox-workflow");
         try {
             testSamples();
+            testGuidance();
             testTiming();
+            testGestures();
             byte[] photo = fixture();
             testStreams(dir, photo);
+            testSaveLifecycle(dir);
             testProviderCancellation(dir, photo);
             testCacheSweep(dir);
             testProgressiveJpeg(dir);
             testGenerations(dir);
+            testExports(dir, args[0]);
             testBatch(dir, args[0], photo);
-            System.out.println("WorkflowSmoke passed: samples, JPEG, ETA, streams, cancellation, cache, generations, batch, ZIP retry");
+            System.out.println("WorkflowSmoke passed: samples, JPEG, ETA, gestures, streams, cancellation, independent caches, save close, EN/KO, full and smaller exports, batch, ZIP retry");
         } finally {
             for (File file : dir.toFile().listFiles()) Files.delete(file.toPath());
             Files.delete(dir);
@@ -55,13 +59,34 @@ public final class WorkflowSmoke {
     }
 
     private static void testSamples() throws Exception {
-        check(header(3000, 2000, 1).sample(false) == 1, "exact 6 MP");
-        for (int[] dimensions : new int[][]{{3001, 2000}, {9000, 100}, {7999, 8001}, {4032, 3024}}) {
+        long mib = PhotoPlan.MIB;
+        long high = PhotoPlan.budget(5000 * mib, 256 * mib, 8192 * mib, 512, false);
+        long low = PhotoPlan.budget(5000 * mib, 256 * mib, 8192 * mib, 512, true);
+        for (int edge : new int[]{1024, 1537, 2000, 2048, 2049, 3073, 4032, 4096, 4097, 8192, 16384}) {
+            PhotoPlan plan = header(512, edge, 6);
+            int n = plan.previewSample();
+            check(edge / n >= 1024 && (edge + n - 1) / n <= 2048, "native preview detail " + edge);
+            check((edge + plan.beforeSample() - 1) / plan.beforeSample() <= 1536, "bounded before image");
+        }
+        PhotoPlan nativeSize = header(3072, 2048, 1);
+        check(nativeSize.exportSample(high) == 1, "native >6 MP");
+        check(nativeSize.exportSample(high, nativeSize.smallerAfterLimit(1)) == 2,
+                "native limit changes next offer");
+        check(nativeSize.smallerAfterLimit(8) == 0, "bounded reduction");
+        check(!header(8000, 8000, 1).canSample(low) && header(8000, 8000, 1).canSample(high),
+                "device-dependent codec scratch guard");
+        check(header(4032, 3024, 1).exportSample(high) == 1, "12 MP with headroom");
+        check(header(3072, 2048, 1).exportSample(low) > 1, "low RAM device");
+        check(header(1024, 768, 1).exportSample(PhotoPlan.budget(128 * mib, 256 * mib,
+                2048 * mib, 256, false)) == 0, "do not allocate under acute pressure");
+        for (int[] dimensions : new int[][]{{5000, 2501}, {9000, 100}, {7999, 8001}, {8000, 8000}}) {
             PhotoPlan plan = header(dimensions[0], dimensions[1], 6);
-            int n = plan.sample(false);
+            int n = plan.exportSample(high);
             check(n >= 2 && (n & (n - 1)) == 0, "power of two sample");
-            check(PhotoPlan.fits((plan.width + n - 1) / n, (plan.height + n - 1) / n), "round up");
-            check(plan.sample(true) >= n, "bounded preview");
+            check(plan.validSample(n, (plan.height + n - 1) / n, (plan.width + n - 1) / n), "round up");
+            check(plan.previewSample() >= n, "bounded preview");
+            check(plan.batchSample(high, false) == PhotoPlan.SKIP && plan.batchSample(high, true) == n,
+                    "skip or explicit reduction");
         }
         int[][] expected = {{2,3}, {-2,3}, {-2,-3}, {2,-3}, {3,2}, {-3,2}, {-3,-2}, {3,-2}};
         for (int i = 1; i <= 8; i++) {
@@ -75,6 +100,73 @@ public final class WorkflowSmoke {
                 throw new AssertionError("hostile dimension");
             } catch (WireModels.WireException expectedError) {}
         }
+    }
+
+    private static void testGuidance() {
+        for (Strings w : new Strings[]{Strings.EN, Strings.KO}) {
+            String help = w.workflow(false, false, w.saveAction(false, false, false));
+            check(help.contains(w.openPhoto + " → " + w.process(false, false) + " → "
+                    + w.saveAction(false, false, false)) && help.contains("Android")
+                    && help.contains(w.ko ? "미리보기" : "preview"), "photo steps");
+            check(w.workflow(false, false, w.smallerPhoto()).contains(w.smallerPhoto())
+                    && w.workflow(false, false, w.sizeChoice()).contains(w.sizeChoice()), "reduced steps");
+            String patch = w.workflow(true, false, w.saveAction(true, false, false));
+            check(patch.contains(w.process(true, false) + " → " + w.saveAction(true, false, false))
+                    && patch.contains(w.keepPatch(false)),
+                    "patch steps and Keep");
+            check(w.workflow(true, true, w.saveAction(true, true, false)).contains("JPEG")
+                    && w.workflow(false, true, w.saveAction(false, true, false)).contains("JPEG")
+                    && w.discardQuestion().contains(w.ko ? "패치 ZIP" : "patch ZIP")
+                    && w.discardQuestion().contains(w.ko ? "사진 ZIP" : "photo ZIP")
+                    && w.discardQuestion().contains("JPEG"), "separate archives");
+            check(w.saved("renamed.jpg").endsWith("renamed.jpg")
+                    && w.saved(null).equals(w.ko ? "저장했습니다" : "Saved"), "save notice");
+        }
+    }
+
+    private static void testSaveLifecycle(Path dir) throws Exception {
+        PhotoPlan plan = header(3072, 2048, 1);
+        PhotoWorkflow run = new PhotoWorkflow();
+        run.reset(1);
+        long id = run.start(false);
+        run.record(id, 0, new Item("photo", Status.PREVIEW, null, ""));
+        run.finish(id, false);
+        File small = Files.write(dir.resolve("smaller.jpg"), new byte[]{1, 2}).toFile();
+        Item reduced = new Item("photo", Status.REDUCED, small, "");
+        check(run.completePhoto(id, reduced) && run.cachedSmaller(), "cache approved reduction");
+        check(!plan.canRenderFull(0) && plan.canRenderFull(PhotoPlan.estimate(3072, 2048))
+                && !header(5000, 2600, 1).canRenderFull(Long.MAX_VALUE), "only offer full when safe");
+        Item full = new Item("photo", Status.READY, Files.write(dir.resolve("full.jpg"), new byte[]{3, 4}).toFile(), "");
+        run.cancelPreparation();
+        check(!run.completePhoto(id, full) && run.snapshot().get(0) == reduced && run.exportable(run.generation),
+                "cancel upgrade retains smaller for retry");
+        for (java.util.List<Item> items : Arrays.asList(run.snapshot(), Arrays.asList(reduced, full))) {
+            try {
+                PhotoWorkflow.writeAndClose(items, run.request, new ByteArrayOutputStream() {
+                    public void close() throws IOException { throw new IOException("late provider error"); }
+                });
+                throw new AssertionError("successful save despite failed close");
+            } catch (IOException expected) {
+                check("late provider error".equals(expected.getMessage()), "close failure propagated");
+            }
+        }
+        check(run.completePhoto(run.generation, full) && !run.cachedSmaller()
+                && run.snapshot().get(0) == full, "explicit full upgrade without reselect");
+        check("renamed.jpg".equals(PhotoImport.optionalName(() -> "renamed.jpg"))
+                && PhotoImport.optionalName(() -> " ") == null
+                && PhotoImport.optionalName(() -> { throw new SecurityException(); }) == null, "optional provider name");
+        run.reset(2);
+        id = run.start(false);
+        run.record(id, 0, reduced);
+        run.record(id, 1, full);
+        run.finish(id, false);
+        Files.write(small.toPath(), new byte[]{2, 1});
+        check(run.complete() && !reduced.available(), "damaged review item");
+        run.missing(Arrays.asList(0));
+        check(run.generation != id && !run.complete() && run.snapshot().get(0).status == Status.FAILED
+                && run.snapshot().get(1) == full, "review invalidates just one item");
+        long retry = run.start(true);
+        check(run.active(retry) && run.snapshot().get(1) == full, "review allows retry without losing success");
     }
 
     private static void testTiming() {
@@ -200,39 +292,194 @@ public final class WorkflowSmoke {
         check(new PhotoPlan(Native.inspectInput(path.toString())).width == 96, "progressive JPEG with trailer");
     }
 
+    private static void testGestures() {
+        PreviewGesture g = new PreviewGesture(5);
+        g.layout(400, 400, 400, 300);
+        g.down(50, 20);
+        check(!g.comparing, "no compare flash on down");
+        g.hold();
+        check(g.comparing, "stationary hold");
+        g.pointers(50, 20, 100);
+        g.hold();
+        check(!g.comparing, "second pointer cancels hold and timer");
+        g.move(60, 30, 200);
+        check(g.zoom == 2 && g.x == -40 && g.y == -10, "pinch anchor and translation");
+        g.pointers(30, 0, 0);
+        g.move(700, -700, 0);
+        g.hold();
+        check(!g.comparing && g.x == 200 && g.y == -100, "remaining finger pans and clamps");
+        g.cancel();
+        g.hold();
+        check(!g.comparing && g.zoom == 2, "cancel ignores pending hold");
+        g.down(1, 1);
+        g.move(20, 1, 0);
+        g.hold();
+        check(!g.comparing, "drag cannot compare");
+        g.pointers(0, 0, 100);
+        g.move(0, 0, 1);
+        check(g.zoom == 1 && g.x == 0 && g.y == 0, "pinch out to fit");
+        g.move(0, 0, 100);
+        check(g.zoom == 8, "zoom cap");
+        g.reset();
+        g.down(0, 0);
+        g.hold();
+        g.cancel();
+        check(!g.comparing && g.zoom == 1, "release resets comparison");
+    }
+
     private static void testGenerations(Path dir) {
-        PhotoWorkflow run = new PhotoWorkflow();
-        run.reset(1);
+        PhotoWorkflow.Session session = new PhotoWorkflow.Session();
+        session.reset(1);
         RenderSettings chosen = new RenderSettings("statistical", "kodak_portra_400", 0, 1.5, .7, null, 0, 19);
-        run.edit(chosen);
-        check(!run.running && run.request == null, "settings never auto-render");
-        long id = run.start(false);
+        session.select(chosen);
+        PhotoWorkflow photo = session.photo, patch = session.patch;
+        check(!photo.running && photo.request == null, "settings never auto-render");
+        long id = photo.start(false);
+        session.select(chosen.withMode("crystal"));
+        check(photo.active(id) && !patch.running, "tab preserves work");
+        Item preview = new Item("source", Status.PREVIEW, null, "");
+        check(photo.record(id, 0, preview), "preview delivered");
+        photo.finish(id, false);
+        check(photo.previewReady() && !photo.exportable(id), "preview cannot leak to save");
+        photo.cancelPreparation();
         Item ready = new Item("source", Status.READY, dir.resolve("result.jpg").toFile(), "");
-        check(!run.edit(chosen.withMode("crystal")) && run.active(id), "tab preserves work");
-        check(run.record(id, 0, ready), "result delivered");
-        run.finish(id, false);
-        check(run.exportable(id) && run.request.equals(chosen), "tab preserves ready result");
-        long inspect = run.start(false);
-        check(!run.record(id, 0, ready) && !run.exportable(id), "superseded generation");
-        run.record(inspect, 0, ready);
-        run.finish(inspect, false);
-        run.edit(chosen);
-        check(run.needsApply() && !run.exportable(inspect), "unaccepted crop");
-        run.apply(id);
-        check(!run.exportable(inspect), "stale Apply");
-        run.apply(inspect);
-        check(run.exportable(inspect) && run.crystal(), "accept after switching tabs");
-        long develop = run.start(false);
-        check(run.request.equals(chosen), "Develop retains chosen settings");
-        run.edit(RenderSettings.defaults());
-        check(!run.record(develop, 0, ready) && !run.running, "in-flight edit");
-        long failed = run.start(false);
-        run.record(failed, 0, new Item("source", Status.FAILED, null, "bad"));
-        run.finish(failed, false);
-        check(!run.exportable(failed) && !run.exportable(inspect), "no fallback on failure");
-        long newer = run.start(false);
-        run.reset(1);
-        check(!run.record(newer, 0, ready) && !run.exportable(newer), "failed replacement import");
+        check(!photo.completePhoto(id, ready) && photo.previewReady(), "late full render rejected");
+        long inspect = patch.start(false);
+        session.select(chosen);
+        check(patch.record(inspect, 0, ready), "background patch delivered");
+        patch.finish(inspect, false);
+        check(patch.needsApply() && patch.exportable(inspect), "direct Save Patch");
+        patch.apply(id);
+        check(patch.needsApply(), "stale keep");
+        patch.apply(inspect);
+        check(!patch.needsApply() && photo.previewReady(), "keep leaves preview intact");
+        session.select(new RenderSettings(chosen.mode, chosen.filmId, 0, 1.5, .9, null, 0, 19));
+        check(!photo.previewReady() && patch.exportable(inspect), "grain strength does not invalidate patch");
+        long develop = photo.start(false);
+        RenderSettings next = chosen.newSample();
+        check(next.equals(new RenderSettings(chosen.mode, chosen.filmId, 0, 1.5, .7, null, 0, 20)),
+                "only seed changes");
+        session.select(next);
+        check(!photo.record(develop, 0, ready) && !patch.exportable(inspect)
+                && session.active() == null, "seed invalidates both without auto-render");
+        long failed = photo.start(false);
+        photo.record(failed, 0, new Item("source", Status.FAILED, null, "bad"));
+        photo.finish(failed, false);
+        check(!photo.exportable(failed) && !patch.exportable(inspect), "no fallback on failure");
+        long newer = photo.start(false);
+        session.reset(1);
+        check(!photo.record(newer, 0, ready) && !photo.exportable(newer), "failed replacement import");
+    }
+
+    // Exercise the production render and cache path. Only the Android-specific
+    // sampled decoder is replaced here, by an ImageIO source subsampling read.
+    private static File subsample(File original, PhotoPlan plan, int factor) throws IOException {
+        File copy = File.createTempFile("sample-", ".png", original.getParentFile());
+        try (javax.imageio.stream.ImageInputStream stream = ImageIO.createImageInputStream(original)) {
+            javax.imageio.ImageReader reader = ImageIO.getImageReaders(stream).next();
+            try {
+                reader.setInput(stream);
+                javax.imageio.ImageReadParam params = reader.getDefaultReadParam();
+                params.setSourceSubsampling(factor, factor, 0, 0);
+                ImageIO.write(reader.read(0, params), "png", copy);
+            } finally { reader.dispose(); }
+        }
+        return copy;
+    }
+
+    private static void testExports(Path dir, String profiles) throws Exception {
+        File source = dir.resolve("whole.png").toFile();
+        ImageIO.write(new BufferedImage(3072, 2048, BufferedImage.TYPE_INT_RGB), "png", source);
+        byte[] original = Files.readAllBytes(source.toPath());
+        PhotoPlan plan = new PhotoPlan(Native.inspectInput(source.getPath()));
+        PhotoWorkflow.Session session = new PhotoWorkflow.Session();
+        session.reset(1);
+        RenderSettings settings = new RenderSettings("crystal", "kodak_tri_x_400", 0, 0, 1, null, 0, 9);
+        session.select(settings);
+        PhotoWorkflow patch = session.patch, photo = session.photo;
+        long patchId = patch.start(false);
+        File patchFile = dir.resolve("patch.jpg").toFile();
+        WireModels.RenderResult area = PhotoRender.render(profiles, source, patchFile, patch.request, plan,
+                false, plan.previewSample(), WorkflowSmoke::subsample, null);
+        check(area.width == 250 && area.height == 250, "standalone central patch");
+        Item kept = new Item("source", Status.READY, patchFile, "", null, area);
+        patch.record(patchId, 0, kept);
+        patch.finish(patchId, false);
+        byte[] patchBytes = Files.readAllBytes(patchFile.toPath());
+        session.select(settings.withMode("statistical"));
+        long photoId = photo.start(false);
+        File preview = dir.resolve("preview.jpg").toFile();
+        WireModels.RenderResult small = PhotoRender.render(profiles, source, preview, photo.request, plan,
+                false, plan.previewSample(), WorkflowSmoke::subsample, null);
+        check(small.width == 1024 && small.height == 683, "sampled preview");
+        photo.record(photoId, 0, new Item("source", Status.PREVIEW, null, "", null, small));
+        photo.finish(photoId, false);
+        Files.delete(preview.toPath());
+        File full = dir.resolve("whole.jpg").toFile();
+        WireModels.RenderResult result = PhotoRender.render(profiles, source, full, photo.request, plan,
+                true, 1, WorkflowSmoke::subsample, null);
+        Item whole = new Item("source", Status.READY, full, "", null, result);
+        check(photo.completePhoto(photoId, whole) && result.width == 3072 && result.height == 2048,
+                "export from original after preview removed");
+        check(Arrays.equals(original, Files.readAllBytes(source.toPath())), "staged source pristine");
+        for (int n = 0; n < 3; n++) {
+            session.select(settings);
+            check(session.selected.complete() && patch.exportable(patchId), "patch cache hit");
+            patch.apply(patchId);
+            ByteArrayOutputStream saved = new ByteArrayOutputStream();
+            patch.snapshot().get(0).copyTo(saved);
+            check(Arrays.equals(patchBytes, saved.toByteArray()), "unchanged patch copied");
+            session.select(settings.withMode("statistical"));
+            check(photo.exportable(photoId) && photo.snapshot().get(0) == whole, "independent photo retained");
+            try {
+                patch.start(false);
+                throw new AssertionError("unexpected repeat simulation");
+            } catch (IllegalStateException expected) {}
+        }
+        session.reset(2);
+        check(!photo.exportable(photoId) && !patch.exportable(patchId), "new selection clears both caches");
+        long batch = photo.start(false);
+        check(!photo.record(batch, 0, new Item("preview", Status.PREVIEW, null, "")), "batch rejects preview");
+        check(!photo.record(batch, 0, kept), "batch rejects wrong mode");
+        photo.record(batch, 0, whole);
+        File big = dir.resolve("large.png").toFile();
+        ImageIO.write(new BufferedImage(5000, 2600, BufferedImage.TYPE_INT_RGB), "png", big);
+        byte[] pristine = Files.readAllBytes(big.toPath());
+        PhotoPlan large = new PhotoPlan(Native.inspectInput(big.getPath()));
+        long budget = 1024 * PhotoPlan.MIB;
+        check(large.oversized && large.batchSample(budget, false) == PhotoPlan.SKIP, "no implicit reduction");
+        String rejected = Native.render(profiles, big.getPath(), preview.getPath(), photo.request.toWireRequest().toJson(true));
+        try {
+            WireModels.RenderResult.parseResponse(rejected);
+            throw new AssertionError("unsafe full resolution accepted");
+        } catch (WireModels.WireException expected) {
+            check("LIMIT".equals(expected.code) && !preview.exists(), "unsafe full fails without substitution");
+        }
+        int factor = large.batchSample(budget, true);
+        check(factor == 2 && large.previewSample() == 4, "distinct source samples");
+        WireModels.RenderResult sampled = PhotoRender.render(profiles, big, preview, photo.request, large,
+                false, large.previewSample(), WorkflowSmoke::subsample, null);
+        check(sampled.width == 1024, "oversized input still previews");
+        File reduced = dir.resolve("reduced.jpg").toFile();
+        WireModels.RenderResult fallback = PhotoRender.render(profiles, big, reduced, photo.request, large,
+                true, factor, WorkflowSmoke::subsample, null);
+        check(fallback.width == 2500 && fallback.height == 1300, "smaller export bypasses preview");
+        check(Arrays.equals(pristine, Files.readAllBytes(big.toPath())), "fallback leaves source pristine");
+        check(dir.toFile().listFiles(f -> f.getName().startsWith("sample-")
+                && f.getName().endsWith(".png")).length == 0, "samples removed");
+        photo.record(batch, 1, new Item("large", Status.REDUCED, reduced, "", null, fallback));
+        photo.finish(batch, false);
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        PhotoWorkflow.writeZip(photo.snapshot(), photo.request, archive);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(archive.toByteArray()))) {
+            for (int i = 0; i < 2; i++) {
+                check(zip.getNextEntry().getName().contains("smaller-") == (i == 1), "reduction labelled");
+                BufferedImage decoded = ImageIO.read(zip);
+                check(decoded.getWidth() == (i == 0 ? 3072 : 2500)
+                        && decoded.getHeight() == (i == 0 ? 2048 : 1300), "no preview substitution in ZIP");
+            }
+            check(zip.getNextEntry() == null, "two exports");
+        }
     }
 
     private static void testBatch(Path dir, String profiles, byte[] photo) throws Exception {
@@ -245,7 +492,7 @@ public final class WorkflowSmoke {
             byte[] data = i == 1 ? new byte[10] : photo;
             Files.write(input, data);
             File output = dir.resolve("render" + i + ".jpg").toFile();
-            String response = Native.render(profiles, input.toString(), output.getPath(), snapshot.toWireRequest().toJson());
+            String response = Native.render(profiles, input.toString(), output.getPath(), snapshot.toWireRequest().toJson(true));
             try {
                 WireModels.RenderResult.parseResponse(response);
                 run.record(id, i, new Item("../../same.png", Status.READY, output, ""));
@@ -258,7 +505,6 @@ public final class WorkflowSmoke {
         check(run.successes() == 2 && run.exportable(id), "partial results survive cancel");
         check(run.snapshot().get(1).status == Status.FAILED && run.snapshot().get(3).status == Status.CANCELLED,
                 "failure and cancellation distinct");
-        run.edit(snapshot.withMode("crystal"));
         long retry = run.start(true);
         check(run.request.equals(snapshot) && !run.exportable(id), "retry uses original snapshot");
         check(!run.record(id, 1, run.snapshot().get(0)), "old run cannot replace retried item");

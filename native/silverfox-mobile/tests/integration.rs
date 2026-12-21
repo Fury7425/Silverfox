@@ -757,9 +757,9 @@ fn bounded_input_rejects_transparency_animation_raw_limits_and_corrupt_files() {
     fs::write(&wide_png, minimal_png_header(8193, 1, 2)).unwrap();
     assert_error_code(render(&real_profiles_dir(), &wide_png, &out, &req), "LIMIT");
 
-    // Preallocation > 6 MP fails with LIMIT.
-    let big_mp_png = tmp.path().join("over_6mp.png");
-    fs::write(&big_mp_png, minimal_png_header(3000, 2001, 2)).unwrap();
+    // Preallocation > 12.5 MP fails with LIMIT.
+    let big_mp_png = tmp.path().join("over_limit.png");
+    fs::write(&big_mp_png, minimal_png_header(5000, 2501, 2)).unwrap();
     assert_error_code(render(&real_profiles_dir(), &big_mp_png, &out, &req), "LIMIT");
 }
 
@@ -951,4 +951,94 @@ fn cli_catalog_and_render_round_trip() {
     assert_eq!(bad_json["v"], 1);
     assert_eq!(bad_json["ok"], false);
     assert_eq!(bad_json["code"], "BAD_REQUEST");
+}
+
+fn photo_request() -> Value {
+    json!({
+        "v": 1, "mode": "statistical", "film": "kodak_portra_400",
+        "development": 0, "ev": 0.0, "grain": 1.0, "print": null,
+        "grade": 0, "seed": 777
+    })
+}
+
+#[test]
+fn full_photo_over_six_mp_preserves_oriented_source_and_preview() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("camera.jpg");
+    let preview = tmp.path().join("preview.jpg");
+    let export = tmp.path().join("full.jpg");
+    let bytes = inject_exif_orientation_6(encode_jpeg(&synthetic_rgb(3072, 2048), 94));
+    fs::write(&input, &bytes).unwrap();
+    let profiles = real_profiles_dir();
+    let mut req = photo_request();
+    let small = parse_json(&render(&profiles, &input, &preview, &req.to_string()).unwrap());
+    assert_eq!(small["workingHeight"], 1024);
+    assert_eq!(image::image_dimensions(&preview).unwrap(), (683, 1024));
+    let preview_bytes = fs::read(&preview).unwrap();
+
+    req["fullResolution"] = json!(true);
+    assert_error_code(render(&profiles, &input, &input, &req.to_string()), "WRITE");
+    let full = parse_json(&render(&profiles, &input, &export, &req.to_string()).unwrap());
+    for key in ["sourceWidth", "workingWidth", "width"] {
+        assert_eq!(full[key], 2048);
+    }
+    for key in ["sourceHeight", "workingHeight", "height"] {
+        assert_eq!(full[key], 3072);
+    }
+    assert_eq!(image::image_dimensions(&export).unwrap(), (2048, 3072));
+    assert_eq!(fs::read(&input).unwrap(), bytes);
+    assert_eq!(fs::read(&preview).unwrap(), preview_bytes);
+    req["mode"] = json!("crystal");
+    assert_error_code(render(&profiles, &input, &export, &req.to_string()), "BAD_REQUEST");
+}
+
+#[test]
+fn full_resolution_parity_and_recovery_after_rejected_source() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("source.png");
+    let output = tmp.path().join("full.jpg");
+    let profiles = real_profiles_dir();
+    let mut req = photo_request();
+    req["fullResolution"] = json!(true);
+    for (w, h) in [(8193, 10), (5000, 2501), (16384, 16384)] {
+        fs::write(&input, minimal_png_header(w, h, 2)).unwrap();
+        assert_error_code(render(&profiles, &input, &output, &req.to_string()), "LIMIT");
+        assert!(!output.exists());
+    }
+    let bytes = encode_png_rgb(&synthetic_rgb(1281, 713));
+    fs::write(&input, &bytes).unwrap();
+    render(&profiles, &input, &output, &req.to_string()).unwrap();
+    let photo = Photo::load(&input).unwrap();
+    let params = Params {
+        film: "kodak_portra_400".into(), frame_mm: 36.0, recover: 1.0,
+        grain: 1.0, seed: 777, ..Params::default()
+    };
+    let frame = Renderer::new()
+        .render(&Library::load(&profiles), photo.view(), &params, Space::Srgb)
+        .unwrap();
+    assert_eq!(fs::read(&output).unwrap(), export::jpeg(&frame, Space::Srgb, 95).unwrap());
+    assert_eq!(fs::read(input).unwrap(), bytes);
+}
+
+#[test]
+fn seed_changes_crystal_realization_even_with_grain_off() {
+    let tmp = TempDir::new().unwrap();
+    let input = tmp.path().join("source.png");
+    let output = tmp.path().join("result.jpg");
+    fs::write(&input, encode_png_rgb(&synthetic_rgb(180, 120))).unwrap();
+    let profiles = real_profiles_dir();
+    let mut req = photo_request();
+    req["film"] = json!("kodak_tri_x_400");
+    let run = |mode: &str, grain: f64, seed: i32| {
+        let mut request = req.clone();
+        request["mode"] = json!(mode);
+        request["grain"] = json!(grain);
+        request["seed"] = json!(seed);
+        render(&profiles, &input, &output, &request.to_string()).unwrap();
+        fs::read(&output).unwrap()
+    };
+    assert!(run("statistical", 0.0, 1) == run("statistical", 0.0, 2));
+    let patch = run("crystal", 0.0, 1);
+    assert!(patch == run("crystal", 2.0, 1));
+    assert!(patch != run("crystal", 0.0, 2));
 }
