@@ -7,7 +7,7 @@ import android.graphics.drawable.StateListDrawable;
 
 /**
  * Programmatic drawables with crisp borders and high-contrast keyboard focus rings,
- * supporting live Silver Body / Dark Body theme switching with zero external libraries.
+ * supporting live light and dark theme switching with zero external libraries.
  */
 final class UiStyle {
     private UiStyle() {

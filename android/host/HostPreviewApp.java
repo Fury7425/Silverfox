@@ -4,12 +4,10 @@ import org.silverfox.mobile.Strings;
 import org.silverfox.mobile.ThemePalette;
 import org.silverfox.mobile.WireModels;
 
-import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -53,7 +51,7 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 
 /**
  * Host JVM Swing fallback UI driving the exact same production {@link Native} JNI bridge,
- * wire models, JPEG/PNG 64 MiB validator, EN/KO copy, and Silver/Dark body palettes as Android.
+ * wire models, bounded input staging, English copy, and light/dark palettes as Android.
  *
  * <p>Compile and run with JDK 17 (Java 8 bytecode) and {@code -Djava.library.path=<dir>} pointing
  * to the host-built {@code libsilverfox_mobile.so}:
@@ -62,6 +60,8 @@ import javax.swing.filechooser.FileNameExtensionFilter;
  *     android/src/org/silverfox/mobile/Native.java \
  *     android/src/org/silverfox/mobile/Json.java \
  *     android/src/org/silverfox/mobile/WireModels.java \
+ *     android/src/org/silverfox/mobile/RenderSettings.java \
+ *     android/src/org/silverfox/mobile/PhotoWorkflow.java \
  *     android/src/org/silverfox/mobile/Strings.java \
  *     android/src/org/silverfox/mobile/ThemePalette.java \
  *     android/src/org/silverfox/mobile/InputMedia.java \
@@ -81,7 +81,6 @@ public final class HostPreviewApp extends JFrame {
     private final AtomicLong activeGeneration = new AtomicLong(0L);
     private final AtomicReference<RenderJob> pendingJob = new AtomicReference<RenderJob>();
 
-    private boolean korean = Strings.isSystemKorean();
     private boolean darkTheme = false;
     private boolean binding = false;
 
@@ -92,7 +91,6 @@ public final class HostPreviewApp extends JFrame {
     private WireModels.RenderResult lastResult;
     private long lastOutputGeneration;
 
-    private String mode = WireModels.MODE_STATISTICAL;
     private String filmId = WireModels.DEFAULT_FILM_ID;
     private int development = 0;
     private double ev = WireModels.DEFAULT_EV;
@@ -109,10 +107,7 @@ public final class HostPreviewApp extends JFrame {
     private JButton openBtn;
     private JButton saveBtn;
     private JButton aboutBtn;
-    private JButton langBtn;
     private JButton themeBtn;
-    private JButton developModeBtn;
-    private JButton crystalModeBtn;
     private JButton cancelBtn;
     private JButton retryBtn;
     private JButton resetBtn;
@@ -120,7 +115,7 @@ public final class HostPreviewApp extends JFrame {
 
     private JLabel statusLabel;
     private JLabel metaLabel;
-    private JLabel modeHelpLabel;
+    private JLabel previewHelpLabel;
     private JLabel evLabel;
     private JLabel evValueLabel;
     private JSlider evSlider;
@@ -131,7 +126,6 @@ public final class HostPreviewApp extends JFrame {
     private JLabel grainLabel;
     private JLabel grainValueLabel;
     private JSlider grainSlider;
-    private JLabel grainCrystalNote;
     private JLabel seedLabel;
     private JLabel printLabel;
     private JComboBox<String> printCombo;
@@ -196,7 +190,7 @@ public final class HostPreviewApp extends JFrame {
     }
 
     private Strings str() {
-        return Strings.forLang(korean);
+        return Strings.EN;
     }
 
     private ThemePalette pal() {
@@ -230,15 +224,6 @@ public final class HostPreviewApp extends JFrame {
                 showAboutDialog();
             }
         });
-        langBtn = new JButton();
-        langBtn.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                korean = !korean;
-                applyPaletteAndCopy();
-                refreshControls();
-            }
-        });
         themeBtn = new JButton();
         themeBtn.addActionListener(new ActionListener() {
             @Override
@@ -251,7 +236,6 @@ public final class HostPreviewApp extends JFrame {
         headerPanel.add(openBtn);
         headerPanel.add(saveBtn);
         headerPanel.add(aboutBtn);
-        headerPanel.add(langBtn);
         headerPanel.add(themeBtn);
         rootPanel.add(headerPanel, BorderLayout.NORTH);
 
@@ -259,31 +243,8 @@ public final class HostPreviewApp extends JFrame {
         JPanel previewArea = new JPanel(new BorderLayout(8, 8));
         previewArea.setOpaque(false);
 
-        JPanel modeBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        modeBar.setOpaque(false);
-        developModeBtn = new JButton();
-        developModeBtn.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mode = WireModels.MODE_STATISTICAL;
-                refreshControls();
-                enqueueRender();
-            }
-        });
-        crystalModeBtn = new JButton();
-        crystalModeBtn.addActionListener(new ActionListener() {
-            @Override
-            public void actionPerformed(ActionEvent e) {
-                mode = WireModels.MODE_CRYSTAL;
-                refreshControls();
-                enqueueRender();
-            }
-        });
-        modeHelpLabel = new JLabel();
-        modeBar.add(developModeBtn);
-        modeBar.add(crystalModeBtn);
-        modeBar.add(modeHelpLabel);
-        previewArea.add(modeBar, BorderLayout.NORTH);
+        previewHelpLabel = new JLabel();
+        previewArea.add(previewHelpLabel, BorderLayout.NORTH);
 
         previewCanvas = new PreviewCanvas();
         previewArea.add(previewCanvas, BorderLayout.CENTER);
@@ -403,8 +364,6 @@ public final class HostPreviewApp extends JFrame {
                 }
             }
         });
-        grainCrystalNote = new JLabel();
-        grainCrystalNote.setVisible(false);
 
         seedLabel = new JLabel();
         nextSeedBtn = new JButton();
@@ -488,7 +447,6 @@ public final class HostPreviewApp extends JFrame {
         addLeft(controlsPanel, grainLabel);
         addLeft(controlsPanel, grainValueLabel);
         addLeft(controlsPanel, grainSlider);
-        addLeft(controlsPanel, grainCrystalNote);
         controlsPanel.add(Box.createVerticalStrut(10));
         addLeft(controlsPanel, seedLabel);
         addLeft(controlsPanel, nextSeedBtn);
@@ -533,10 +491,8 @@ public final class HostPreviewApp extends JFrame {
         openBtn.setText(w.openPhoto);
         saveBtn.setText(w.savePhoto);
         aboutBtn.setText(w.aboutSources);
-        langBtn.setText(w.otherLang);
-        themeBtn.setText(darkTheme ? w.silverBody : w.darkBody);
-        developModeBtn.setText(w.modeDevelop);
-        crystalModeBtn.setText(w.modeCrystals);
+        themeBtn.setText(darkTheme ? w.lightMode : w.darkMode);
+        previewHelpLabel.setText("Develop preview · up to 1024 px on the long side");
         cancelBtn.setText(w.cancel);
         retryBtn.setText(w.retry);
         resetBtn.setText(w.resetRealFilm);
@@ -546,7 +502,6 @@ public final class HostPreviewApp extends JFrame {
         stockLabel.setText(w.sectionFilm + " · " + w.filmStockLabel);
         devLabel.setText(w.developmentLabel);
         grainLabel.setText(w.grainLabel);
-        grainCrystalNote.setText("<html><body style='width:260px'>" + w.grainDisabledCrystal + "</body></html>");
         printLabel.setText(w.sectionPrint + " · " + w.printLabel);
         gradeLabel.setText(w.gradeLabel);
         slideNote.setText("<html><body style='width:260px'>" + w.slideNoPrint + "</body></html>");
@@ -555,7 +510,7 @@ public final class HostPreviewApp extends JFrame {
         for (int i = 0; i < inkLabels.length; i++) {
             inkLabels[i].setForeground(ink);
         }
-        JLabel[] subLabels = new JLabel[]{evValueLabel, grainValueLabel, modeHelpLabel, metaLabel, grainCrystalNote, slideNote};
+        JLabel[] subLabels = new JLabel[]{evValueLabel, grainValueLabel, previewHelpLabel, metaLabel, slideNote};
         for (int i = 0; i < subLabels.length; i++) {
             subLabels[i].setForeground(sub);
         }
@@ -608,18 +563,12 @@ public final class HostPreviewApp extends JFrame {
         binding = true;
         try {
             Strings w = str();
-            boolean crystal = WireModels.MODE_CRYSTAL.equals(mode);
-            modeHelpLabel.setText(crystal ? w.modeCrystalsHelp : w.modeDevelopHelp);
-            developModeBtn.setEnabled(crystal);
-            crystalModeBtn.setEnabled(!crystal);
 
             evSlider.setValue((int) Math.round(ev * 3.0));
             evValueLabel.setText(Strings.formatSignedEv(ev));
 
             grainSlider.setValue((int) Math.round(grain * 10.0));
             grainValueLabel.setText(Strings.formatGrain(grain));
-            grainSlider.setEnabled(!crystal);
-            grainCrystalNote.setVisible(crystal);
             seedLabel.setText(w.seedLabel + ": #" + seed);
 
             if (catalog == null) {
@@ -707,7 +656,7 @@ public final class HostPreviewApp extends JFrame {
 
     private void choosePhoto() {
         JFileChooser fc = new JFileChooser();
-        fc.setFileFilter(new FileNameExtensionFilter("JPEG, PNG", "jpg", "jpeg", "png"));
+        fc.setFileFilter(new FileNameExtensionFilter(str().photoFormats(), "jpg", "jpeg", "png", "dng", "arw", "nef", "pef"));
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
@@ -777,9 +726,9 @@ public final class HostPreviewApp extends JFrame {
         }
         long gen = activeGeneration.incrementAndGet();
         saveBtn.setEnabled(false);
-        WireModels.RenderRequest req = new WireModels.RenderRequest(mode, filmId, development, ev, grain, printId, grade, seed);
+        WireModels.RenderRequest req = new WireModels.RenderRequest(WireModels.MODE_STATISTICAL, filmId, development, ev, grain, printId, grade, seed);
         pendingJob.set(new RenderJob(gen, stagedInputFile, req));
-        statusLabel.setText(WireModels.MODE_CRYSTAL.equals(mode) ? str().developingCrystals : str().developingStatistical);
+        statusLabel.setText(str().developingStatistical);
         cancelBtn.setVisible(true);
         retryBtn.setVisible(false);
 
@@ -827,7 +776,7 @@ public final class HostPreviewApp extends JFrame {
                             cancelBtn.setVisible(false);
                             retryBtn.setVisible(false);
                             statusLabel.setText(" ");
-                            previewCanvas.setImage(img, WireModels.MODE_STATISTICAL.equals(result.mode));
+                            previewCanvas.setImage(img);
                             metaLabel.setText(str().formatRenderSummary(result, catalog));
                         }
                     });
@@ -873,7 +822,7 @@ public final class HostPreviewApp extends JFrame {
         final File src = lastOutputFile;
         JFileChooser fc = new JFileChooser();
         fc.setSelectedFile(new File(InputMedia.suggestedExportFilename(
-                sourceDisplayName, lastResult.film, WireModels.MODE_CRYSTAL.equals(lastResult.mode))));
+                sourceDisplayName, lastResult.film)));
         if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
@@ -994,7 +943,6 @@ public final class HostPreviewApp extends JFrame {
 
     private static final class PreviewCanvas extends JPanel {
         private BufferedImage image;
-        private boolean showCenterPatch;
         private ThemePalette palette = ThemePalette.SILVER;
 
         void setPalette(ThemePalette p) {
@@ -1002,9 +950,8 @@ public final class HostPreviewApp extends JFrame {
             repaint();
         }
 
-        void setImage(BufferedImage img, boolean statistical) {
+        void setImage(BufferedImage img) {
             this.image = img;
-            this.showCenterPatch = statistical && img != null;
             repaint();
         }
 
@@ -1028,22 +975,6 @@ public final class HostPreviewApp extends JFrame {
                     int x = (w - dw) / 2;
                     int y = (h - dh) / 2;
                     g2.drawImage(image, x, y, dw, dh, null);
-
-                    if (showCenterPatch) {
-                        int box = Math.max(12, (int) Math.round(Math.max(dw, dh) / 36.0));
-                        int cx = x + dw / 2;
-                        int cy = y + dh / 2;
-                        int bx = cx - box / 2;
-                        int by = cy - box / 2;
-                        g2.setStroke(new BasicStroke(3f));
-                        g2.setColor(new Color(20, 24, 34, 215));
-                        g2.drawRect(bx, by, box, box);
-                        g2.setStroke(new BasicStroke(1.5f));
-                        g2.setColor(Color.WHITE);
-                        g2.drawRect(bx, by, box, box);
-                        g2.setFont(new Font(Font.SANS_SERIF, Font.BOLD, 11));
-                        g2.drawString("1 mm", cx - 13, by + box + 15);
-                    }
                 }
                 g2.setColor(argb(palette.line));
                 g2.drawRoundRect(0, 0, w - 1, h - 1, 16, 16);

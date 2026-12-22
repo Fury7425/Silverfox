@@ -41,8 +41,8 @@ import org.silverfox.mobile.WireModels.CreativeHalation;
 
 /**
  * Plain Android framework Activity implementing Silverfox's film simulation workflow:
- * offline SAF select/save, Develop (sampled preview and full photo) and Inspect crystals (central 1 mm, 4 µm/px),
- * physical control order (Camera -> Film -> Print), EN/KO copy, Silver/Dark body themes,
+ * Offline SAF select/save, Develop preview and full photo,
+ * physical control order (Camera → Film → Print), Light mode and Dark mode,
  * full keyboard focus navigation, and rotation retention.
  */
 public final class MainActivity extends Activity implements RenderController.Listener {
@@ -52,12 +52,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private static final int EV_STEPS = 18; // -3.0 .. +3.0 in 1/3 stop increments (index 9 = 0.0)
     private static final int GRAIN_STEPS = 20; // 0.0 .. 2.0 in 0.1 increments (index 10 = 1.0)
 
-    private static final String STATE_KO = "ko";
     private static final String STATE_DARK = "dark";
     private static final String STATE_GROUP = "group";
     private static final String STATE_INPUT_PATH = "input_path";
     private static final String STATE_INPUT_NAME = "input_name";
-    private static final String STATE_MODE = "mode";
     private static final String STATE_FILM = "film";
     private static final String STATE_DEV = "dev";
     private static final String STATE_EV = "ev";
@@ -75,7 +73,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private long pendingSaveGeneration = RenderController.NO_GENERATION;
 
     private boolean resumed;
-    private boolean korean;
     private boolean darkTheme;
     private boolean reducedMotion;
     private int selectedGroup = WireModels.FilmInfo.GROUP_ALL;
@@ -91,7 +88,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private Button openButton;
     private Button saveButton;
     private Button aboutButton;
-    private Button langButton;
     private Button themeButton;
 
     // Preview & status
@@ -103,16 +99,12 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private TextView emptyBodyView;
     private Button emptyOpenButton;
 
-    private LinearLayout modeBar;
-    private Button modeDevelopButton;
-    private Button modeCrystalButton;
-    private TextView modeHelpView;
+    private TextView workflowHelpView;
     private TextView renderMetaView;
-    private TextView patchCaptionView;
+    private TextView previewCaptionView;
 
-    private Button processButton, applyButton, editBatchButton, reviewButton;
+    private Button processButton, editBatchButton, reviewButton;
     private TextView batchStatus;
-    private ProgressBar crystalBar;
     private LinearLayout busyBanner;
     private ProgressBar busySpinner;
     private TextView busyTextView;
@@ -157,7 +149,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
     private Button grainValueButton;
     private SeekBar grainSeekBar;
     private TextView grainHelpView;
-    private TextView grainCrystalNoticeView;
     private TextView seedLabelView;
     private TextView seedValueView;
     private Button nextSeedButton, sampleInfoButton;
@@ -184,11 +175,10 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         reducedMotion = isReducedMotionEnabled();
         if (savedInstanceState != null) {
-            korean = savedInstanceState.getBoolean(STATE_KO, Strings.isSystemKorean());
+            // Ignore legacy "ko" and "mode" keys. Restore the theme and photo settings independently.
             darkTheme = savedInstanceState.getBoolean(STATE_DARK, isSystemDarkMode());
             selectedGroup = savedInstanceState.getInt(STATE_GROUP, WireModels.FilmInfo.GROUP_ALL);
         } else {
-            korean = Strings.isSystemKorean();
             darkTheme = isSystemDarkMode();
             selectedGroup = WireModels.FilmInfo.GROUP_ALL;
         }
@@ -207,7 +197,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
             pendingSaveGeneration = RenderController.NO_GENERATION;
             if (savedInstanceState != null) {
                 RenderSettings restored = new RenderSettings(
-                        savedInstanceState.getString(STATE_MODE, WireModels.MODE_STATISTICAL),
                         savedInstanceState.getString(STATE_FILM, WireModels.DEFAULT_FILM_ID),
                         savedInstanceState.getInt(STATE_DEV, 0),
                         savedInstanceState.getDouble(STATE_EV, WireModels.DEFAULT_EV),
@@ -250,7 +239,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putBoolean(STATE_KO, korean);
         outState.putBoolean(STATE_DARK, darkTheme);
         outState.putInt(STATE_GROUP, selectedGroup);
         long saveGenToPersist = pendingSaveGeneration > RenderController.NO_GENERATION
@@ -267,7 +255,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 outState.putString(STATE_INPUT_NAME, snap.sourceDisplayName);
             }
             RenderSettings s = snap.settings;
-            outState.putString(STATE_MODE, s.mode);
             outState.putString(STATE_FILM, s.filmId);
             outState.putInt(STATE_DEV, s.development);
             outState.putDouble(STATE_EV, s.ev);
@@ -384,7 +371,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
     }
 
     private Strings str() {
-        return Strings.forLang(korean);
+        return Strings.EN;
     }
 
     private ThemePalette pal() {
@@ -545,19 +532,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         titleRow.addView(titleCol);
 
-        langButton = makeActionButton();
-        langButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                korean = !korean;
-                applyThemeAndStrings();
-                if (lastSnapshot != null) {
-                    bindSnapshot(lastSnapshot);
-                }
-            }
-        });
-        titleRow.addView(langButton);
-
         themeButton = makeActionButton();
         LinearLayout.LayoutParams themeLp = (LinearLayout.LayoutParams) themeButton.getLayoutParams();
         themeLp.leftMargin = UiStyle.dp(this, 6);
@@ -625,42 +599,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
         previewColumn = new LinearLayout(this);
         previewColumn.setOrientation(LinearLayout.VERTICAL);
 
-        // Mode toggle bar
-        modeBar = new LinearLayout(this);
-        modeBar.setOrientation(LinearLayout.HORIZONTAL);
-        int barPad = UiStyle.dp(this, 4);
-        modeBar.setPadding(barPad, barPad, barPad, barPad);
-
-        modeDevelopButton = makeSegmentButton();
-        modeDevelopButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                selectMode(WireModels.MODE_STATISTICAL);
-            }
-        });
-        modeBar.addView(modeDevelopButton);
-
-        modeCrystalButton = makeSegmentButton();
-        LinearLayout.LayoutParams crystalLp = (LinearLayout.LayoutParams) modeCrystalButton.getLayoutParams();
-        crystalLp.leftMargin = UiStyle.dp(this, 6);
-        modeCrystalButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                selectMode(WireModels.MODE_CRYSTAL);
-            }
-        });
-        modeBar.addView(modeCrystalButton);
-
-        previewColumn.addView(modeBar);
-
-        modeHelpView = new TextView(this);
-        modeHelpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        workflowHelpView = new TextView(this);
+        workflowHelpView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams mhLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mhLp.topMargin = UiStyle.dp(this, 6);
         mhLp.bottomMargin = UiStyle.dp(this, 8);
-        modeHelpView.setLayoutParams(mhLp);
-        previewColumn.addView(modeHelpView);
+        workflowHelpView.setLayoutParams(mhLp);
+        previewColumn.addView(workflowHelpView);
 
         // Photo well + empty state overlay
         previewFrame = new FrameLayout(this);
@@ -716,13 +662,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
         previewFrame.addView(emptyStateOverlay);
         previewColumn.addView(previewFrame);
 
-        patchCaptionView = new TextView(this);
-        patchCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        previewCaptionView = new TextView(this);
+        previewCaptionView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pcLp.topMargin = UiStyle.dp(this, 6);
-        patchCaptionView.setLayoutParams(pcLp);
-        previewColumn.addView(patchCaptionView);
+        previewCaptionView.setLayoutParams(pcLp);
+        previewColumn.addView(previewCaptionView);
 
         renderMetaView = new TextView(this);
         renderMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -737,9 +683,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
         processButton = makeSegmentButton();
         processButton.setOnClickListener(v -> requestProcess());
         actions.addView(processButton);
-        applyButton = makeSegmentButton();
-        applyButton.setOnClickListener(v -> controller.apply(lastSnapshot.currentGeneration));
-        actions.addView(applyButton);
         editBatchButton = makeSegmentButton();
         editBatchButton.setOnClickListener(v -> {
             long id = lastSnapshot.currentGeneration;
@@ -748,10 +691,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
         actions.addView(editBatchButton);
         previewColumn.addView(actions);
         addTopMargin(actions, 8);
-
-        crystalBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        crystalBar.setMax(1000);
-        previewColumn.addView(crystalBar);
 
         // Busy banner with Cancel
         busyBanner = new LinearLayout(this);
@@ -1040,7 +979,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                     return;
                 }
                 double grain = grainFromProgress(progress);
-                updateGrainReadout(grain, true);
+                updateGrainReadout(grain);
                 if (!draggingGrain) {
                     applyGrain(grain);
                 }
@@ -1063,14 +1002,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         grainHelpView = makeHelpText();
         filmCard.addView(grainHelpView);
-
-        grainCrystalNoticeView = new TextView(this);
-        grainCrystalNoticeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        int noticePad = UiStyle.dp(this, 8);
-        grainCrystalNoticeView.setPadding(noticePad, noticePad, noticePad, noticePad);
-        addTopMargin(grainCrystalNoticeView, 6);
-        grainCrystalNoticeView.setVisibility(View.GONE);
-        filmCard.addView(grainCrystalNoticeView);
 
         // Seed row
         LinearLayout seedRow = new LinearLayout(this);
@@ -1280,20 +1211,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
         aboutButton.setText(w.aboutSources);
         aboutButton.setContentDescription(w.aboutSources);
 
-        styleButton(langButton, p, false, false);
-        langButton.setText(w.otherLang);
-        langButton.setContentDescription(w.otherLang);
-
         styleButton(themeButton, p, false, false);
-        themeButton.setText(darkTheme ? w.silverBody : w.darkBody);
-        themeButton.setContentDescription(darkTheme ? w.silverBody : w.darkBody);
+        themeButton.setText(darkTheme ? w.lightMode : w.darkMode);
+        themeButton.setContentDescription(darkTheme ? w.lightMode : w.darkMode);
 
-        modeBar.setBackground(UiStyle.panel(this, p.pit, p.line, 12));
-        modeDevelopButton.setText(w.modeDevelop);
-        modeCrystalButton.setText(w.modeCrystals);
-        modeHelpView.setTextColor(p.sub);
+        workflowHelpView.setTextColor(p.sub);
         batchStatus.setTextColor(p.ink);
-        patchCaptionView.setTextColor(p.sub);
+        previewCaptionView.setTextColor(p.sub);
         renderMetaView.setTextColor(p.sub);
 
         previewView.setPalette(p);
@@ -1344,9 +1268,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
         grainLabelView.setTextColor(p.ink);
         grainHelpView.setText(w.grainHelp);
         grainHelpView.setTextColor(p.sub);
-        grainCrystalNoticeView.setBackground(UiStyle.panel(this, p.pit, p.line, 8));
-        grainCrystalNoticeView.setTextColor(p.ink);
-        grainCrystalNoticeView.setText(w.grainDisabledCrystal);
 
         seedLabelView.setText(w.seedLabel);
         seedLabelView.setTextColor(p.ink);
@@ -1436,7 +1357,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
             RenderSettings s = snap.settings;
             WireModels.Catalog catalog = snap.catalog;
             WireModels.FilmInfo film = catalog != null ? catalog.findFilm(s.filmId) : null;
-            boolean crystalMode = WireModels.MODE_CRYSTAL.equals(s.mode);
 
             // Header title & subtitle
             if (film != null) {
@@ -1466,30 +1386,22 @@ public final class MainActivity extends Activity implements RenderController.Lis
             styleButton(openButton, p, true, false);
             styleButton(emptyOpenButton, p, true, false);
             saveButton.setEnabled(snap.canSave);
-            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(crystalMode, snap.batch, false);
+            String saveLabel = snap.chooseSize ? w.sizeChoice() : w.saveAction(snap.batch);
             saveButton.setText(saveLabel);
             saveButton.setContentDescription(saveLabel);
             styleButton(saveButton, p, false, false);
 
-            // Mode toggle styling
-            styleChip(modeDevelopButton, p, !crystalMode, false);
-            styleChip(modeCrystalButton, p, crystalMode, false);
-            modeDevelopButton.setSelected(!crystalMode);
-            modeCrystalButton.setSelected(crystalMode);
-            modeHelpView.setText(w.workflow(crystalMode, snap.batch, saveLabel));
+            workflowHelpView.setText(w.workflow(snap.batch, saveLabel));
 
             controlsPanel.setVisibility(snap.locked || snap.busy == RenderController.BusyState.PREPARING_PHOTO
                     || snap.busy == RenderController.BusyState.SAVING
                     || snap.busy == RenderController.BusyState.IMPORTING_PHOTO ? View.GONE : View.VISIBLE);
             boolean retry = snap.batch && snap.request != null;
             processButton.setText(retry ? w.retryRemaining()
-                    : w.process(crystalMode, snap.batch));
+                    : w.process(snap.batch));
             processButton.setVisibility(snap.complete ? View.GONE : View.VISIBLE);
             processButton.setEnabled(idle && (snap.inputFile != null || snap.batch));
             styleButton(processButton, p, true, false);
-            applyButton.setText(w.keepPatch(snap.batch));
-            applyButton.setVisibility(snap.needsApply && idle ? View.VISIBLE : View.GONE);
-            styleButton(applyButton, p, true, false);
             editBatchButton.setVisibility(snap.locked && idle ? View.VISIBLE : View.GONE);
             editBatchButton.setText(w.editBatch());
             styleButton(editBatchButton, p, false, false);
@@ -1502,43 +1414,32 @@ public final class MainActivity extends Activity implements RenderController.Lis
             // Preview image & empty state
             if (snap.rendered != null && snap.rendered.bitmap != null) {
                 previewFrame.setVisibility(View.VISIBLE);
-                boolean renderedStatistical = WireModels.MODE_STATISTICAL.equals(snap.rendered.result.mode);
                 emptyStateOverlay.setVisibility(View.GONE);
-                previewView.setRenderedImage(
-                        snap.rendered.bitmap, snap.before,
-                        renderedStatistical,
-                        renderedStatistical ? w.previewAltStatistical : w.previewAltCrystal
-                );
-                patchCaptionView.setVisibility(View.VISIBLE);
-                patchCaptionView.setText((renderedStatistical ? w.centerPatchCaption : w.crystalPatchCaption)
-                        + (snap.before != null ? " " + w.holdBefore() : "") + (!renderedStatistical && !snap.needsApply && idle ? w.applied() : ""));
+                previewView.setRenderedImage(snap.rendered.bitmap, snap.before, w.previewAltStatistical);
+                previewCaptionView.setVisibility(snap.before == null ? View.GONE : View.VISIBLE);
+                previewCaptionView.setText(w.holdBefore());
                 renderMetaView.setVisibility(View.VISIBLE);
                 String prefix = snap.batch ? snap.rendered.name + " · " : "";
-                if (!snap.batch && renderedStatistical && snap.plan != null) {
+                if (!snap.batch && snap.plan != null) {
                     prefix = w.previewSize(snap.plan.dimensions(1),
                             snap.successes == 0 ? null : snap.items.get(0).result);
                 }
                 renderMetaView.setText(snap.previousPhoto ? w.previousDevelop()
                         : prefix + w.formatRenderSummary(snap.rendered.result, catalog, snap.batch));
             } else {
-                previewView.setRenderedImage(snap.before, null, false, snap.before == null ? w.noPhoto : w.original());
+                previewView.setRenderedImage(snap.before, null, snap.before == null ? w.noPhoto : w.original());
                 boolean empty = snap.inputFile == null && !snap.batch;
                 previewFrame.setVisibility(snap.batch ? View.GONE : View.VISIBLE);
                 emptyStateOverlay.setVisibility(empty ? View.VISIBLE : View.GONE);
-                patchCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
-                patchCaptionView.setText(snap.batch ? w.selection(snap.items.size())
+                previewCaptionView.setVisibility(empty ? View.GONE : View.VISIBLE);
+                previewCaptionView.setText(snap.batch ? w.selection(snap.items.size())
                         : snap.plan != null && snap.plan.sensor != null ? w.sensorPreview(snap.plan.sensor) : w.original());
-                boolean showPlan = !crystalMode && snap.plan != null;
+                boolean showPlan = snap.plan != null;
                 renderMetaView.setVisibility(showPlan ? View.VISIBLE : View.GONE);
                 if (showPlan) renderMetaView.setText(w.exportSize(snap.plan.dimensions(1)));
             }
 
-            boolean crystalBusy = snap.busy == RenderController.BusyState.RENDERING_CRYSTAL;
-            boolean known = crystalBusy && snap.fraction >= 0 && snap.fraction < 1;
-            crystalBar.setVisibility(crystalBusy && (known || !reducedMotion) ? View.VISIBLE : View.GONE);
-            crystalBar.setIndeterminate(!known);
-            if (known) crystalBar.setProgress((int) (snap.fraction * 1000));
-            busySpinner.setVisibility(reducedMotion || crystalBusy ? View.GONE : View.VISIBLE);
+            busySpinner.setVisibility(reducedMotion ? View.GONE : View.VISIBLE);
 
             // Busy banner
             if (snap.busy != RenderController.BusyState.IDLE) {
@@ -1550,9 +1451,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
                     case IMPORTING_PHOTO:
                     case REVIEWING:
                         busyTextView.setText(w.loadingPhoto);
-                        break;
-                    case RENDERING_CRYSTAL:
-                        busyTextView.setText(w.crystalProgress(snap.fraction, snap.remainingSeconds));
                         break;
                     case PREPARING_PHOTO:
                         busyTextView.setText(w.renderingPhoto() + " · " + snap.plan.dimensions(snap.exportFactor));
@@ -1624,11 +1522,11 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 developmentContainer.setVisibility(View.GONE);
             }
 
-            boolean haloEnabled = hasCatalog && !crystalMode && idle && !snap.locked;
+            boolean haloEnabled = hasCatalog && idle && !snap.locked;
             String value = Strings.formatGrain(s.halation) + "×";
             halationLabel.setText(w.halation());
             halationLabel.setTextColor(p.ink);
-            halationHelp.setText(w.halationHelp(crystalMode));
+            halationHelp.setText(w.halationHelp());
             halationHelp.setTextColor(p.sub);
             halationValue.setEnabled(haloEnabled);
             halationValue.setText(value);
@@ -1643,22 +1541,20 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 halationSlider.setContentDescription(w.halation() + " " + value);
             }
             tintSeekBar(halationSlider, p, haloEnabled);
-            creativeToggle.setVisibility(crystalMode ? View.GONE : View.VISIBLE);
             creativeToggle.setText(w.creative());
             creativeToggle.setEnabled(haloEnabled);
             creativeToggle.setChecked(s.creative != null);
             creativeToggle.setTextColor(haloEnabled ? p.ink : p.sub);
             creativeToggle.setButtonTintList(ColorStateList.valueOf(haloEnabled ? p.ink : p.sub));
-            creativeHelp.setVisibility(crystalMode ? View.GONE : View.VISIBLE);
             creativeHelp.setText(w.creativeHelp());
             creativeHelp.setTextColor(p.sub);
-            creativeControls.setVisibility(!crystalMode && s.creative != null ? View.VISIBLE : View.GONE);
-            if (s.creative != null && !crystalMode) {
+            creativeControls.setVisibility(s.creative != null ? View.VISIBLE : View.GONE);
+            if (s.creative != null) {
                 strengthSlider.bind(s.creative, w, p, haloEnabled);
                 spreadSlider.bind(s.creative, w, p, haloEnabled);
                 value += " · " + w.creativeSummary(s.creative);
             }
-            comparisonButton.setVisibility(!crystalMode && snap.inputFile != null && !snap.batch ? View.VISIBLE : View.GONE);
+            comparisonButton.setVisibility(snap.inputFile != null && !snap.batch ? View.VISIBLE : View.GONE);
             comparisonButton.setEnabled(haloEnabled);
             comparisonButton.setText(w.comparisonAction(snap.comparing));
             styleButton(comparisonButton, p, false, false);
@@ -1667,22 +1563,15 @@ public final class MainActivity extends Activity implements RenderController.Lis
             comparisonCaption.setTextColor(p.sub);
             comparisonCaption.setVisibility(snap.comparing ? View.VISIBLE : View.GONE);
             comparisonView.setPalette(p);
-            comparisonView.setHalationImages(snap.selected, snap.stock, caption);
+            comparisonView.setRenderedImage(snap.selected, snap.stock, caption);
             comparisonView.setVisibility(snap.comparing && snap.selected != null ? View.VISIBLE : View.GONE);
 
-            // Film: Grain (explicitly DISABLED with explanation in Inspect crystals mode)
-            boolean grainEnabled = !crystalMode;
-            grainSeekBar.setEnabled(grainEnabled);
-            grainValueButton.setEnabled(grainEnabled);
-            tintSeekBar(grainSeekBar, p, grainEnabled);
+            tintSeekBar(grainSeekBar, p, true);
             if (!draggingGrain) {
                 grainSeekBar.setProgress(progressFromGrain(s.grain));
             }
-            updateGrainReadout(s.grain, grainEnabled);
-            grainSeekBar.setContentDescription(grainEnabled
-                    ? (w.grainLabel + " " + Strings.formatGrain(s.grain))
-                    : w.grainDisabledCrystal);
-            grainCrystalNoticeView.setVisibility(crystalMode ? View.VISIBLE : View.GONE);
+            updateGrainReadout(s.grain);
+            grainSeekBar.setContentDescription(w.grainLabel + " " + Strings.formatGrain(s.grain));
 
             // Film: Grain sample seed
             seedValueView.setText("#" + s.seed);
@@ -1795,7 +1684,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                            cur.filmId, devIdx, cur.ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
                     ));
                 }
             });
@@ -1820,7 +1709,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 public void onClick(View v) {
                     RenderSettings cur = controller.snapshot().settings;
                     controller.updateSettings(new RenderSettings(
-                            cur.mode, cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation, cur.creative
+                            cur.filmId, cur.development, cur.ev, cur.grain, cur.printId, gradeIdx, cur.seed, cur.halation, cur.creative
                     ));
                 }
             });
@@ -1863,21 +1752,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
         evValueButton.setContentDescription(str().exposureLabel + " " + Strings.formatSignedEv(ev) + ". " + str().resetRealFilm);
     }
 
-    private void updateGrainReadout(double grain, boolean enabled) {
+    private void updateGrainReadout(double grain) {
         ThemePalette p = pal();
-        boolean moved = enabled && Math.abs(grain - WireModels.DEFAULT_GRAIN) > 1e-4;
+        boolean moved = Math.abs(grain - WireModels.DEFAULT_GRAIN) > 1e-4;
         grainValueButton.setText(Strings.formatGrain(grain));
         grainValueButton.setBackground(UiStyle.button(this, p, false, false));
-        grainValueButton.setTextColor(enabled ? (moved ? p.markInk : p.sub) : UiStyle.blend(p.body, p.sub, 0.45f));
+        grainValueButton.setTextColor(moved ? p.markInk : p.sub);
         grainValueButton.setContentDescription(str().grainLabel + " " + Strings.formatGrain(grain) + ". " + str().resetRealFilm);
-    }
-
-    private void selectMode(String mode) {
-        RenderSettings cur = controller.snapshot().settings;
-        if (cur.mode.equals(mode)) {
-            return;
-        }
-        controller.updateSettings(cur.withMode(mode));
     }
 
     private void selectFilm(WireModels.FilmInfo film) {
@@ -1887,14 +1768,14 @@ public final class MainActivity extends Activity implements RenderController.Lis
                 ? snap.catalog.resolvePrintForFilm(film, cur.printId)
                 : film.defaultPrint;
         controller.updateSettings(new RenderSettings(
-                cur.mode, film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation, cur.creative
+                film.id, 0, cur.ev, cur.grain, resolvedPrint, 0, cur.seed, cur.halation, cur.creative
         ));
     }
 
     private void applyEv(double ev) {
         RenderSettings cur = controller.snapshot().settings;
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                cur.filmId, cur.development, ev, cur.grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
         ));
     }
 
@@ -1929,7 +1810,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
         void apply(double value) {
             RenderSettings s = controller.snapshot().settings;
-            if (s.creative == null || !WireModels.MODE_STATISTICAL.equals(s.mode)) return;
+            if (s.creative == null) return;
             controller.updateSettings(s.withCreative(strength
                     ? new CreativeHalation(value, s.creative.spread)
                     : new CreativeHalation(s.creative.strength, value)));
@@ -1958,17 +1839,13 @@ public final class MainActivity extends Activity implements RenderController.Lis
 
     private void applyHalation(double value) {
         RenderSettings current = controller.snapshot().settings;
-        if (WireModels.MODE_STATISTICAL.equals(current.mode))
-            controller.updateSettings(current.withHalation(value));
+        controller.updateSettings(current.withHalation(value));
     }
 
     private void applyGrain(double grain) {
         RenderSettings cur = controller.snapshot().settings;
-        if (WireModels.MODE_CRYSTAL.equals(cur.mode)) {
-            return;
-        }
         controller.updateSettings(new RenderSettings(
-                cur.mode, cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
+                cur.filmId, cur.development, cur.ev, grain, cur.printId, cur.grade, cur.seed, cur.halation, cur.creative
         ));
     }
 
@@ -2017,7 +1894,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
         if (draggingEv || draggingGrain) return;
         RenderController.UiSnapshot snap = lastSnapshot;
         long id = snap.currentGeneration;
-        if (snap.batch && !WireModels.MODE_CRYSTAL.equals(snap.settings.mode)) {
+        if (snap.batch) {
             boolean retry = snap.request != null;
             new AlertDialog.Builder(this).setTitle(str().selection(snap.items.size()))
                     .setItems(new String[]{str().maximum(), str().smallerBatch()},
@@ -2041,11 +1918,9 @@ public final class MainActivity extends Activity implements RenderController.Lis
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        intent.setType(allFiles ? "*/*" : "image/*");
+        intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        if (!allFiles) intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "image/jpeg", "image/png", "image/x-adobe-dng", "image/dng",
-                "image/x-sony-arw", "image/arw", "image/x-raw", "image/tiff"});
+        if (!allFiles) intent.putExtra(Intent.EXTRA_MIME_TYPES, InputMedia.pickerMimeTypes());
         try {
             startActivityForResult(intent, REQ_OPEN_PHOTO);
         } catch (RuntimeException e) {
@@ -2169,7 +2044,6 @@ public final class MainActivity extends Activity implements RenderController.Lis
                         if (which >= 0 && which < compatible.size()) {
                             RenderSettings cur = controller.snapshot().settings;
                             controller.updateSettings(new RenderSettings(
-                                    cur.mode,
                                     cur.filmId,
                                     cur.development,
                                     cur.ev,
@@ -2276,7 +2150,7 @@ public final class MainActivity extends Activity implements RenderController.Lis
             case INPUT_FORMAT_UNSUPPORTED:
                 return w.errFormatNotSupported;
             case INPUT_TOO_LARGE:
-                return w.errFileTooLarge;
+                return w.errFileTooLarge + formatDetailSuffix(err);
             case CACHE_LOST:
                 return w.cacheLost();
             case INPUT_IO:

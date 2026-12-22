@@ -12,13 +12,12 @@ final class PhotoRender {
     }
 
     // A full photo always starts from the pristine input, including when consent
-    // permits sampling. The preview and patch files are never inputs to this API.
+    // permits sampling. A preview is never an input to this API.
     static WireModels.RenderResult render(String profiles, File original, File output,
             RenderSettings settings, PhotoPlan plan, boolean photo, int factor,
             Sampler sampler, Native.Progress progress) throws IOException, WireModels.WireException {
-        boolean patch = WireModels.MODE_CRYSTAL.equals(settings.mode);
         int expected = photo ? plan.exportSample(factor > 1) : plan.previewSample();
-        if ((photo && patch) || factor != expected) throw new IOException("Invalid render plan");
+        if (factor != expected) throw new IOException("Invalid render plan");
         if (original.getCanonicalFile().equals(output.getCanonicalFile()))
             throw new IOException("Output must differ from original");
         File source = original;
@@ -33,15 +32,13 @@ final class PhotoRender {
             String raw = Native.renderWithProgress(profiles, source.getPath(), output.getPath(),
                     settings.toWireRequest().toJson(photo, smallerRaw), progress);
             WireModels.RenderResult result = WireModels.RenderResult.parseResponse(raw);
-            if (!settings.mode.equals(result.mode) || !settings.filmId.equals(result.film)
-                    || !java.util.Objects.equals(patch ? null : settings.creative, result.creative)
+            if (!WireModels.MODE_STATISTICAL.equals(result.mode) || !settings.filmId.equals(result.film)
+                    || !java.util.Objects.equals(settings.creative, result.creative)
                     || (smallerRaw ? !plan.validSample(factor, result.sourceWidth, result.sourceHeight)
                         : result.sourceWidth != actual.orientedWidth() || result.sourceHeight != actual.orientedHeight())
-                    || (!photo && !patch && Math.max(result.width, result.height) > 1024)
+                    || (!photo && Math.max(result.width, result.height) > 1024)
                     || (photo && (result.width != result.sourceWidth || result.height != result.sourceHeight
                         || result.workingWidth != result.width || result.workingHeight != result.height))
-                    || (patch && (result.width != 250 || result.height != 250 || result.areaMm == null
-                        || result.areaMm.length != 4 || result.areaMm[2] != 1 || result.areaMm[3] != 1))
                     || output.length() == 0) throw new IOException("Invalid render result");
             return result;
         } finally {

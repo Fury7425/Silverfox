@@ -1,7 +1,7 @@
 package org.silverfox.mobile;
 
 /**
- * Silverfox Silver Body and Dark Body palettes (from app/src/kit.rs),
+ * Silverfox light and dark palettes (from app/src/kit.rs),
  * tuned for WCAG AA contrast and visual restraint so the photo remains
  * the brightest, most colourful thing on screen.
  */

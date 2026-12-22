@@ -1,9 +1,15 @@
-//! Mobile allowlist for classic little-endian TIFF. Check the complete directory
-//! graph and raster before handing the same immutable buffer to a specific decoder.
+//! Bound supported TIFF-based sensor layouts before handing the same immutable
+//! bytes to the corresponding rawler decoder.
 use crate::protocol::{EngineError, ErrorCode};
 use rawler::{
-    decoders::{Decoder, RawDecodeParams, arw::ArwDecoder, dng::DngDecoder},
+    RawImage,
+    decoders::{
+        Decoder, FormatHint, RawDecodeParams, arw::ArwDecoder, dng::DngDecoder, nef::NefDecoder,
+        pef::PefDecoder,
+    },
+    decompressors::ljpeg::LjpegDecompressor,
     formats::tiff::GenericTiffReader,
+    rawimage::RawPhotometricInterpretation,
     rawsource::RawSource,
 };
 use silverfox_core::{Photo, photo::develop_sensor};
@@ -19,10 +25,7 @@ const MAX_STRIPS: usize = 4096;
 
 type Result<T> = std::result::Result<T, EngineError>;
 fn invalid() -> EngineError {
-    EngineError::new(
-        ErrorCode::Input,
-        "Invalid or unsupported RAW. Use uncompressed Bayer DNG or compressed Sony ILCE-7M3 ARW.",
-    )
+    EngineError::new(ErrorCode::Input, "Invalid or unsupported camera RAW layout")
 }
 fn require(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(invalid()) }
@@ -32,25 +35,48 @@ pub fn is_tiff(bytes: &[u8]) -> bool {
     bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
 }
 
-fn word(data: &[u8], pos: usize) -> Result<usize> {
-    Ok(u16::from_le_bytes(
-        data.get(pos..pos + 2)
-            .ok_or_else(invalid)?
-            .try_into()
-            .unwrap(),
-    ) as usize)
+#[derive(Clone, Copy)]
+enum Order {
+    Little,
+    Big,
 }
-fn long(data: &[u8], pos: usize) -> Result<usize> {
-    Ok(u32::from_le_bytes(
-        data.get(pos..pos + 4)
+impl Order {
+    fn from_tiff(bytes: &[u8]) -> Result<Self> {
+        match bytes.get(..4) {
+            Some(b"II*\0") => Ok(Self::Little),
+            Some(b"MM\0*") => Ok(Self::Big),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn word(self, data: &[u8], pos: usize) -> Result<usize> {
+        let word = data
+            .get(pos..pos + 2)
             .ok_or_else(invalid)?
             .try_into()
-            .unwrap(),
-    ) as usize)
+            .unwrap();
+        Ok(match self {
+            Self::Little => u16::from_le_bytes(word),
+            Self::Big => u16::from_be_bytes(word),
+        } as usize)
+    }
+
+    fn long(self, data: &[u8], pos: usize) -> Result<usize> {
+        let word = data
+            .get(pos..pos + 4)
+            .ok_or_else(invalid)?
+            .try_into()
+            .unwrap();
+        Ok(match self {
+            Self::Little => u32::from_le_bytes(word),
+            Self::Big => u32::from_be_bytes(word),
+        } as usize)
+    }
 }
 
 #[derive(Clone, Copy)]
 struct Field<'a> {
+    order: Order,
     kind: usize,
     count: usize,
     offset: usize,
@@ -59,8 +85,14 @@ struct Field<'a> {
 impl Field<'_> {
     fn number(self, index: usize) -> Result<usize> {
         match self.kind {
-            3 => word(self.data, 2 * index),
-            4 => long(self.data, 4 * index),
+            1 => self
+                .data
+                .get(index)
+                .copied()
+                .map(usize::from)
+                .ok_or_else(invalid),
+            3 => self.order.word(self.data, 2 * index),
+            4 => self.order.long(self.data, 4 * index),
             _ => Err(invalid()),
         }
     }
@@ -100,17 +132,18 @@ fn directory<'a>(
     bytes: &'a [u8],
     pos: usize,
     base: usize,
+    order: Order,
     budget: &mut usize,
 ) -> Result<(Directory<'a>, usize)> {
-    let n = word(bytes, pos)?;
+    let n = order.word(bytes, pos)?;
     require((1..=512).contains(&n))?;
-    let next = long(bytes, pos + 2 + 12 * n)?;
+    let next = order.long(bytes, pos + 2 + 12 * n)?;
     let mut fields = BTreeMap::new();
     for i in 0..n {
         let p = pos + 2 + 12 * i;
-        let tag = word(bytes, p)?;
-        let kind = word(bytes, p + 2)?;
-        let count = long(bytes, p + 4)?;
+        let tag = order.word(bytes, p)?;
+        let kind = order.word(bytes, p + 2)?;
+        let count = order.long(bytes, p + 4)?;
         let unit = match kind {
             1 | 2 | 6 | 7 => 1,
             3 | 8 => 2,
@@ -123,7 +156,10 @@ fn directory<'a>(
         let offset = if size <= 4 {
             p + 8
         } else {
-            long(bytes, p + 8)?.checked_sub(base).ok_or_else(invalid)?
+            order
+                .long(bytes, p + 8)?
+                .checked_sub(base)
+                .ok_or_else(invalid)?
         };
         let data = bytes.get(offset..offset + size).ok_or_else(invalid)?;
         require(
@@ -131,6 +167,7 @@ fn directory<'a>(
                 .insert(
                     tag,
                     Field {
+                        order,
                         kind,
                         count,
                         offset,
@@ -143,6 +180,40 @@ fn directory<'a>(
     Ok((Directory(fields), next))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Dng,
+    Arw,
+    Nef,
+    Pef,
+}
+impl Format {
+    fn hint(self) -> FormatHint {
+        match self {
+            Self::Dng => FormatHint::DNG,
+            Self::Arw => FormatHint::ARW,
+            Self::Nef => FormatHint::NEF,
+            Self::Pef => FormatHint::PEF,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Dng => "DNG",
+            Self::Arw => "ARW",
+            Self::Nef => "NEF",
+            Self::Pef => "PEF",
+        }
+    }
+}
+
+struct Layout {
+    format: Format,
+    raster: (usize, usize),
+    orientation: usize,
+    crop: Option<[usize; 4]>,
+}
+
 pub struct Sensor {
     pub width: usize,
     pub height: usize,
@@ -150,11 +221,29 @@ pub struct Sensor {
     pub format: &'static str,
     raster: (usize, usize),
     crop: [usize; 4],
+    src: RawSource,
+    decoder: Box<dyn Decoder>,
 }
 
-pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
-    require(bytes.starts_with(b"II*\0") && bytes.len() as u64 <= MAX_BYTES)?;
-    let root_pos = long(bytes, 4)?;
+fn check_raster(w: usize, h: usize) -> Result<()> {
+    if !(16..=16384).contains(&w) || !(16..=16384).contains(&h) || w * h > 32_000_000 {
+        return Err(EngineError::new(
+            ErrorCode::Limit,
+            "RAW raster must be 16–16384 px per axis, up to 32 MP",
+        ));
+    }
+    Ok(())
+}
+
+fn preflight(bytes: &[u8]) -> Result<Layout> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(EngineError::new(
+            ErrorCode::Limit,
+            "RAW exceeds 96 MiB encoded size limit",
+        ));
+    }
+    let order = Order::from_tiff(bytes)?;
+    let root_pos = order.long(bytes, 4)?;
     let mut pending = vec![root_pos];
     let mut seen = BTreeSet::new();
     let mut budget = MAX_METADATA;
@@ -162,7 +251,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
     let mut previews = Vec::new();
     while let Some(pos) = pending.pop() {
         require(pos >= 8 && seen.insert(pos) && seen.len() <= MAX_IFDS)?;
-        let (dir, next) = directory(bytes, pos, 0, &mut budget)?;
+        let (dir, next) = directory(bytes, pos, 0, order, &mut budget)?;
         if next != 0 {
             pending.push(next);
         }
@@ -184,7 +273,24 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
         dirs.insert(pos, dir);
     }
     let root = &dirs[&root_pos];
-    let dng = root.has(50706);
+    let format = if root.has(50706) {
+        Format::Dng
+    } else {
+        let make = root.field(271)?;
+        require(make.kind == 2 && make.count <= 64)?;
+        let make = std::str::from_utf8(make.data).map_err(|_| invalid())?;
+        match make.trim_end_matches('\0').trim_end() {
+            "SONY" if matches!(order, Order::Little) => Format::Arw,
+            "Nikon" | "NIKON CORPORATION" => Format::Nef,
+            "PENTAX" | "PENTAX Corporation" | "RICOH IMAGING COMPANY, LTD." => Format::Pef,
+            _ => return Err(invalid()),
+        }
+    };
+    let dng = format == Format::Dng;
+    if !dng {
+        let model = root.field(272)?;
+        require(model.kind == 2 && (1..=128).contains(&model.count))?;
+    }
     let orientation = root.optional(274, 1)?;
     require((1..=8).contains(&orientation))?;
     // Disallow ambiguous decoder selection. Only IFD0 or a direct SubIFD
@@ -193,20 +299,34 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
         .iter()
         .filter(|(_, d)| d.has(262) && d.one(262).ok() == Some(32803));
     let (&pos, raw) = candidates.next().ok_or_else(invalid)?;
-    require(candidates.next().is_none() && (pos == root_pos || root.one(330)? == pos))?;
+    require(candidates.next().is_none())?;
+    if pos != root_pos {
+        let subs = root.field(330)?;
+        require((0..subs.count).any(|i| subs.number(i).ok() == Some(pos)))?;
+    }
     for (&p, d) in &dirs {
         if p != pos {
-            require(!d.has(273) && (!d.has(259) || d.optional(254, 0)? & 1 == 1))?;
+            require(!d.has(324) && !d.has(325))?;
+            require(
+                (!d.has(259) || d.optional(254, 0)? & 1 == 1)
+                    && (format != Format::Nef || !d.has(33422)),
+            )?;
+            if d.has(273) || d.has(279) {
+                require(matches!(format, Format::Dng | Format::Nef))?;
+                let (offsets, counts) = (d.field(273)?, d.field(279)?);
+                require(
+                    offsets.count == counts.count && previews.len() + offsets.count <= MAX_STRIPS,
+                )?;
+                for i in 0..offsets.count {
+                    let (start, len) = (offsets.number(i)?, counts.number(i)?);
+                    require(start >= 8 && len > 0 && start + len <= bytes.len())?;
+                    previews.push(start..start + len);
+                }
+            }
         }
-        require(!d.has(324) && !d.has(325))?;
     }
     let (w, h) = (raw.one(256)?, raw.one(257)?);
-    if !(16..=16384).contains(&w) || !(16..=16384).contains(&h) || w * h > 32_000_000 {
-        return Err(EngineError::new(
-            ErrorCode::Limit,
-            "RAW raster must be 16–16384 px per axis, up to 32 MP",
-        ));
-    }
+    check_raster(w, h)?;
     require(w % 2 == 0 && h % 2 == 0)?;
     require(raw.optional(274, orientation)? == orientation)?;
     require(raw.optional(254, 0)? == 0 && raw.one(277)? == 1 && raw.values(33421)? == [2, 2])?;
@@ -222,11 +342,16 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
             ),
     )?;
     let bits = raw.one(258)?;
+    let compression = raw.one(259)?;
+    let lossless = dng && compression == 7;
     let row_bytes = if dng {
         let version = root.field(50706)?;
         require(version.kind == 1 && matches!(version.data, [1, 0..=7, _, _]))?;
         require(
-            raw.one(259)? == 1 && matches!(bits, 12 | 16) && w * bits % 8 == 0 && !raw.has(50712),
+            matches!(compression, 1 | 7)
+                && matches!(bits, 12 | 14 | 16)
+                && w * bits % 8 == 0
+                && !raw.has(50712),
         )?;
         for directory in [root, raw] {
             if directory.has(50710) {
@@ -240,7 +365,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
             if let Some(f) = root.0.get(&tag) {
                 require(f.kind == 10 && f.count == 9)?;
                 for i in 0..9 {
-                    require(long(f.data, i * 8 + 4)? != 0)?;
+                    require(order.long(f.data, i * 8 + 4)? != 0)?;
                 }
             }
         }
@@ -257,52 +382,107 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
             require(black.count == repeat[0] * repeat[1])?;
             for i in 0..black.count {
                 if black.kind == 5 {
-                    let denominator = long(black.data, 8 * i + 4)?;
-                    require(denominator > 0 && long(black.data, 8 * i)? < white * denominator)?;
+                    let denominator = order.long(black.data, 8 * i + 4)?;
+                    require(
+                        denominator > 0 && order.long(black.data, 8 * i)? < white * denominator,
+                    )?;
                 } else {
                     require(black.number(i)? < white)?;
                 }
             }
         }
         w * bits / 8
-    } else {
-        require(
-            root.field(271)?.kind == 2
-                && root.field(272)?.kind == 2
-                && root.field(271)?.data == b"SONY\0"
-                && root.field(272)?.data == b"ILCE-7M3\0"
-                && (w, h) == (6048, 4024)
-                && raw.one(259)? == 32767
-                && bits == 14
-                && pattern.data == [0, 1, 1, 2]
-                && raw.field(0x7010)?.kind == 3
-                && raw.field(0x7010)?.count == 4
-                && !raw.has(0x7038)
-                && !raw.has(50829)
-                && raw.has(50719),
-        )?;
+    } else if format == Format::Arw {
+        require(matches!(bits, 12 | 14 | 16))?;
+        let bytes_per_site = match compression {
+            1 => {
+                require(raw.optional(0x7000, 0)? == 0)?;
+                2
+            }
+            32767 => {
+                require(
+                    raw.optional(0x7000, 2)? == 2
+                        && w % 32 == 0
+                        && raw.field(0x7010)?.kind == 3
+                        && raw.field(0x7010)?.count == 4,
+                )?;
+                // Rawler may try the older ARW1 layout with eight extra rows
+                // if the profile's storage depth differs from the strip size.
+                check_raster(w, h + 8)?;
+                1
+            }
+            _ => return Err(invalid()),
+        };
+        if raw.has(0x7038) {
+            let [width, height] = raw.values(0x7038)?;
+            require((16..=w).contains(&width) && (16..=h).contains(&height))?;
+        }
         check_sony(bytes, root, &dirs, &mut budget)?;
-        w // ARW2 compressed storage is one byte per sensor site.
+        w * bytes_per_site
+    } else {
+        let maker = dirs
+            .get(&root.one(34665)?)
+            .ok_or_else(invalid)?
+            .field(37500)?;
+        require(dirs.values().filter(|d| d.has(37500)).count() == 1)?;
+        check_makernote(bytes, maker, format, &mut budget)?;
+        match (format, compression, bits) {
+            (Format::Nef, 1, 12 | 14 | 16) | (Format::Nef, 34713, 12 | 14) => {
+                // The oldest Nikon path can substitute a 3040-site row.
+                check_raster(w.max(3040), h)?;
+                0
+            }
+            (Format::Pef, 1, 12 | 14 | 16) => 2 * w,
+            (Format::Pef, 32773, 12) => w * 12 / 8,
+            (Format::Pef, 65535, 12 | 14) => 0,
+            _ => return Err(invalid()),
+        }
     };
-    let rows = raw.optional(278, h)?;
-    let offsets = raw.field(273)?;
-    let sizes = raw.field(279)?;
+    let tiled = raw.has(324) || raw.has(325);
+    let (offsets, sizes, unit_w, unit_h, chunks) = if tiled {
+        require(dng && !raw.has(273) && !raw.has(279))?;
+        let (tw, th) = (raw.one(322)?, raw.one(323)?);
+        require((16..=16384).contains(&tw) && (16..=16384).contains(&th) && tw * bits % 8 == 0)?;
+        let (cols, rows) = (w.div_ceil(tw), h.div_ceil(th));
+        check_raster(cols * tw, rows * th)?;
+        (raw.field(324)?, raw.field(325)?, tw, th, cols * rows)
+    } else {
+        let rows = raw.optional(278, h)?;
+        require((1..=h).contains(&rows))?;
+        (raw.field(273)?, raw.field(279)?, w, rows, h.div_ceil(rows))
+    };
     require(
-        rows > 0
-            && rows <= h
-            && offsets.kind == 4
-            && sizes.kind == 4
-            && offsets.count == h.div_ceil(rows)
-            && offsets.count == sizes.count
-            && offsets.count <= MAX_STRIPS
-            && (dng || offsets.count == 1),
+        matches!(offsets.kind, 3 | 4)
+            && matches!(sizes.kind, 3 | 4)
+            && (!dng || offsets.kind == 4 && sizes.kind == 4)
+            && offsets.count == chunks
+            && sizes.count == chunks
+            && chunks <= MAX_STRIPS
+            && (matches!(format, Format::Dng | Format::Nef) || chunks == 1)
+            && (format != Format::Nef || chunks == 1 || sizes.kind == 4),
     )?;
     let mut end = 8;
-    for i in 0..offsets.count {
+    for i in 0..chunks {
         let (start, len) = (offsets.number(i)?, sizes.number(i)?);
-        require(
-            start >= end && len == row_bytes * rows.min(h - i * rows) && start + len <= bytes.len(),
-        )?;
+        let rows = if tiled {
+            unit_h
+        } else {
+            unit_h.min(h - i * unit_h)
+        };
+        require(start >= end && len > 0 && start + len <= bytes.len())?;
+        if lossless {
+            check_lossless_jpeg(&bytes[start..start + len], unit_w, rows)?;
+        } else if row_bytes != 0 {
+            let stride = if tiled { unit_w * bits / 8 } else { row_bytes };
+            require(len == stride * rows)?;
+        } else if format == Format::Nef {
+            // NEF concatenates declared strips, and switches to YUV at a
+            // distinct encoded size. Only allow the one-component CFA path.
+            require((i == 0 || start == end) && len < w * h * 3)?;
+            if compression == 1 {
+                require(len >= w * bits / 8 * rows)?;
+            }
+        }
         end = start + len;
         require(previews.iter().all(|p| p.end <= start || p.start >= end))?;
         for (&addr, d) in &dirs {
@@ -326,14 +506,61 @@ pub fn inspect(bytes: &[u8]) -> Result<Sensor> {
         ([0, 0], [right - left, bottom - top])
     };
     require(width >= 2 && height >= 2 && left + x + width <= right && top + y + height <= bottom)?;
-    Ok(Sensor {
-        width,
-        height,
+    // DNG crop tags are interpreted relative to ActiveArea. Sony uses
+    // rawler's camera profile when the TIFF does not declare a crop.
+    let crop = [left + x, top + y, left + x + width, top + y + height];
+    if format == Format::Arw && raw.has(50720) {
+        require(width % 2 == 0 && height % 2 == 0)?;
+    }
+    Ok(Layout {
+        format,
         orientation,
-        format: if dng { "DNG" } else { "ARW" },
         raster: (w, h),
-        crop: [left + x, top + y, left + x + width, top + y + height],
+        crop: dng.then_some(crop),
     })
+}
+
+fn check_lossless_jpeg(bytes: &[u8], width: usize, height: usize) -> Result<()> {
+    // Rawler allocates the temporary JPEG raster from SOF3, independently
+    // of the TIFF dimensions. Probe only a small prefix with the same parser.
+    let prefix = &bytes[..bytes.len().min(4096)];
+    let stream = std::panic::catch_unwind(|| LjpegDecompressor::new(prefix))
+        .map_err(|_| invalid())?
+        .map_err(|_| invalid())?;
+    require(
+        (stream.width(), stream.height()) == (width, height)
+            && matches!(stream.components(), 1 | 2)
+            && stream.super_h() == 1
+            && stream.super_v() == 1,
+    )
+}
+
+fn check_makernote(bytes: &[u8], maker: Field, format: Format, budget: &mut usize) -> Result<()> {
+    require(maker.kind == 7 && maker.count >= 12)?;
+    let (data, pos, order) = if format == Format::Nef {
+        require(maker.data.starts_with(b"Nikon\0\x02"))?;
+        let data = &maker.data[10..];
+        let order = Order::from_tiff(data)?;
+        require(order.long(data, 4)? == 8)?;
+        (data, 8, order)
+    } else if maker.data.starts_with(b"PENTAX") {
+        let order = maker_order(&maker.data[8..])?;
+        (maker.data, 10, order)
+    } else {
+        require(maker.data.starts_with(b"AOC\0"))?;
+        let order = maker_order(&maker.data[4..])?;
+        (bytes, maker.offset + 6, order)
+    };
+    directory(data, pos, 0, order, budget)?;
+    Ok(())
+}
+
+fn maker_order(data: &[u8]) -> Result<Order> {
+    match data.get(..2) {
+        Some(b"II") => Ok(Order::Little),
+        Some(b"MM") => Ok(Order::Big),
+        _ => Err(invalid()),
+    }
 }
 
 fn check_sony(
@@ -347,12 +574,38 @@ fn check_sony(
     require(
         dirs.values().filter(|d| d.has(37500)).count() == 1 && maker.kind == 7 && maker.count >= 12,
     )?;
-    // This camera writes a bare little-endian MakerNote directory.
-    require(word(maker.data, 0)? <= 512)?;
-    directory(bytes, maker.offset, 0, budget)?;
+    // Match rawler's Sony MakerNote directory location before it parses it.
+    let off = if maker.data.starts_with(b"SONY DSC ") {
+        12
+    } else {
+        0
+    };
+    let tag = maker.data.get(off..off + 2).ok_or_else(invalid)?;
+    let (skip, order) = match tag {
+        b"II" => (2, Order::Little),
+        b"MM" => (2, Order::Big),
+        _ => (0, Order::Little),
+    };
+    if off == 0 && skip == 0 {
+        // Exclude other MakerNote headers recognized by rawler.
+        require(
+            ![
+                b"OLYMP".as_slice(),
+                b"EPSON",
+                b"FUJIFILM",
+                b"AOC\0",
+                b"PENTAX",
+                b"Nikon\0\x02",
+            ]
+            .iter()
+            .any(|head| maker.data.starts_with(head)),
+        )?;
+    }
+    directory(bytes, maker.offset + off + skip, 0, order, budget)?;
     let private = root.field(50740)?;
     require(private.kind == 1 && private.count == 4)?;
-    let (sr2, _) = directory(bytes, long(private.data, 0)?, 0, budget)?;
+    let le = Order::Little;
+    let (sr2, _) = directory(bytes, le.long(private.data, 0)?, 0, le, budget)?;
     let (start, len) = (sr2.one(0x7200)?, sr2.one(0x7201)?);
     let key = sr2.field(0x7221)?;
     require(
@@ -361,8 +614,8 @@ fn check_sony(
             && (8..=256 * 1024).contains(&len)
             && start + len <= bytes.len(),
     )?;
-    let metadata = sony_metadata(&bytes[start..start + len], long(key.data, 0)? as u32);
-    let (calibration, _) = directory(&metadata, 0, start, budget)?;
+    let metadata = sony_metadata(&bytes[start..start + len], le.long(key.data, 0)? as u32);
+    let (calibration, _) = directory(&metadata, 0, start, le, budget)?;
     let balance = if calibration.has(0x7303) {
         0x7303
     } else {
@@ -394,48 +647,110 @@ fn sony_metadata(data: &[u8], mut seed: u32) -> Vec<u8> {
     out
 }
 
+pub fn inspect(bytes: Vec<u8>) -> Result<Sensor> {
+    let layout = preflight(&bytes)?;
+    std::panic::catch_unwind(|| {
+        let src = RawSource::new_from_shared_vec(Arc::new(bytes));
+        let tiff = GenericTiffReader::new(&mut src.reader(), 0, 0, Some(MAX_IFDS), &[])
+            .map_err(|_| invalid())?;
+        let loader = rawler::global_loader();
+        // Select only the decoder whose allocation and offset rules were checked.
+        let decoder: Box<dyn Decoder> = match layout.format {
+            Format::Dng => Box::new(DngDecoder::new(&src, tiff, loader).map_err(|_| invalid())?),
+            Format::Arw => Box::new(ArwDecoder::new(&src, tiff, loader).map_err(|_| invalid())?),
+            Format::Nef => Box::new(NefDecoder::new(&src, tiff, loader).map_err(|_| invalid())?),
+            Format::Pef => Box::new(PefDecoder::new(&src, tiff, loader).map_err(|_| invalid())?),
+        };
+        require(decoder.format_hint() == layout.format.hint())?;
+        let crop = match layout.crop {
+            Some(crop) => crop,
+            None => {
+                // These decoders expose their calibrated crop in dummy mode.
+                // Rawler still reserves the bounded raster capacity in this mode.
+                let raw = decoder
+                    .raw_image(&src, &RawDecodeParams::default(), true)
+                    .map_err(|_| invalid())?;
+                checked_crop(&raw, layout.raster)?
+            }
+        };
+        Ok(Sensor {
+            width: crop[2] - crop[0],
+            height: crop[3] - crop[1],
+            orientation: layout.orientation,
+            format: layout.format.label(),
+            raster: layout.raster,
+            crop,
+            src,
+            decoder,
+        })
+    })
+    .unwrap_or_else(|_| Err(invalid()))
+}
+
+fn checked_crop(raw: &RawImage, raster: (usize, usize)) -> Result<[usize; 4]> {
+    require((raw.width, raw.height) == raster && raw.cpp == 1)?;
+    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
+        return Err(invalid());
+    };
+    let pattern: [usize; 4] = std::array::from_fn(|i| config.cfa.color_at(i / 2, i % 2));
+    require(
+        config.cfa.width == 2
+            && config.cfa.height == 2
+            && matches!(
+                pattern,
+                [0, 1, 1, 2] | [2, 1, 1, 0] | [1, 0, 2, 1] | [1, 2, 0, 1]
+            ),
+    )?;
+    let full = [0, 0, raw.width, raw.height];
+    let active = raw.active_area.map_or(full, |r| r.as_ltrb());
+    let crop = raw.crop_area.map_or(active, |r| r.as_ltrb());
+    for [left, top, right, bottom] in [active, crop] {
+        require(
+            left + 2 <= right && top + 2 <= bottom && right <= raw.width && bottom <= raw.height,
+        )?;
+    }
+    require(
+        crop[0] >= active[0]
+            && crop[1] >= active[1]
+            && crop[2] <= active[2]
+            && crop[3] <= active[3],
+    )?;
+    Ok(crop)
+}
+
 impl Sensor {
     pub fn raster_long_edge(&self) -> usize {
         self.raster.0.max(self.raster.1)
     }
 
-    pub fn decode(&self, bytes: Vec<u8>, factor: usize) -> Result<Photo> {
-        std::panic::catch_unwind(|| {
-            let src = RawSource::new_from_shared_vec(Arc::new(bytes));
-            let tiff = GenericTiffReader::new(&mut src.reader(), 0, 0, Some(MAX_IFDS), &[])
+    pub fn decode(self, factor: usize) -> Result<Photo> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let raw = self
+                .decoder
+                .raw_image(&self.src, &RawDecodeParams::default(), false)
                 .map_err(|_| invalid())?;
-            let loader = rawler::global_loader();
-            let decoder: Box<dyn Decoder> = if self.format == "DNG" {
-                Box::new(DngDecoder::new(&src, tiff, loader).map_err(|_| invalid())?)
-            } else {
-                Box::new(ArwDecoder::new(&src, tiff, loader).map_err(|_| invalid())?)
-            };
-            let raw = decoder
-                .raw_image(&src, &RawDecodeParams::default(), false)
-                .map_err(|_| invalid())?;
+            let Sensor {
+                decoder,
+                src,
+                raster,
+                crop,
+                orientation,
+                width,
+                height,
+                ..
+            } = self;
             drop(decoder);
             drop(src);
-            let crop = raw
-                .crop_area
-                .or(raw.active_area)
-                .map_or([0, 0, raw.width, raw.height], |r| r.as_ltrb());
-            require((raw.width, raw.height) == self.raster && raw.cpp == 1 && crop == self.crop)?;
+            require(checked_crop(&raw, raster)? == crop)?;
             let black = raw.blacklevel.as_bayer_array();
             let white = raw.whitelevel.as_bayer_array();
             require((0..4).all(|i| black[i] >= 0.0 && black[i] < white[i]))?;
-            let turn = rawler::Orientation::from_u16(self.orientation as u16);
+            let turn = rawler::Orientation::from_u16(orientation as u16);
             let photo = develop_sensor(raw, turn, factor).map_err(|_| invalid())?;
-            let (w, h) = (self.width.div_ceil(factor), self.height.div_ceil(factor));
-            require(
-                (photo.w, photo.h)
-                    == if self.orientation >= 5 {
-                        (h, w)
-                    } else {
-                        (w, h)
-                    },
-            )?;
+            let (w, h) = (width.div_ceil(factor), height.div_ceil(factor));
+            require((photo.w, photo.h) == if orientation >= 5 { (h, w) } else { (w, h) })?;
             Ok(photo)
-        })
+        }))
         .unwrap_or_else(|_| Err(invalid()))
     }
 }

@@ -82,7 +82,7 @@ const PER_CYCLE: f64 = 8.0;
 
 /// The plane `a` after scatter and halation, total light unchanged, edges mirrored. `px`: pixel size in um.
 pub fn spread(a: &[f32], w: usize, h: usize, px: f64, o: &Optics) -> Vec<f32> {
-    spread_impl(a, w, h, px, o, false).expect("non-compact spread uses infallible allocations")
+    spread_impl(a, w, h, px, o, false).expect("failed to allocate halation kernel")
 }
 
 /// Same padded full-plane transforms, with bounded scratch for the kernel transpose.
@@ -115,26 +115,7 @@ fn spread_impl(a: &[f32], w: usize, h: usize, px: f64, o: &Optics, compact: bool
 
     if o.halation.is_none_or(|q| q > 0.0) {
         let scale = (px / reach).powi(2);
-        let kernel = |y, row: &mut [Complex<f32>]| {
-            let dy = signed(y, fh);
-            for (x, v) in row.iter_mut().enumerate() {
-                let dx = signed(x, fw);
-                let mut sum = 0.0;
-                for i in 0..9 {
-                    let (oy, ox) = ((i / 3) as f64 - 1.0, (i % 3) as f64 - 1.0);
-                    let t2 = ((dy + oy / 3.0).powi(2) + (dx + ox / 3.0).powi(2)) * scale;
-                    sum += back(t2.sqrt(), o.base, o.density) / (1.0 + t2).powi(2);
-                }
-                *v = Complex::new((sum * scale / (9.0 * PI)) as f32, 0.0);
-            }
-        };
-        let k = if compact {
-            forward_rows(fw, fh, kernel)?
-        } else {
-            let mut k = vec![Complex::default(); fw * fh];
-            k.par_chunks_mut(fw).enumerate().for_each(|(y, row)| kernel(y, row));
-            forward(k, fw, fh, false)?
-        };
+        let k = forward_rows(fw, fh, |y, row| kernel_row(row, signed(y, fh), scale, o.base, o.density))?;
         let one = Complex::new(1.0f32, 0.0);
         let bounced = |v: Complex<f32>| v / (one - v * EMULSION);
         let total = bounced(k[0]).re;
@@ -170,6 +151,31 @@ fn spread_impl(a: &[f32], w: usize, h: usize, px: f64, o: &Optics, compact: bool
         }
     });
     Ok(out)
+}
+
+/// The radial kernel samples the same nine distances at +x and -x. Reuse
+/// each reflection calculation, but add in the original left-to-right order
+/// on each side to preserve rounding. DC and (for even widths) Nyquist
+/// have no partner. Write both components because FFT bands reuse scratch.
+fn kernel_row(row: &mut [Complex<f32>], dy: f64, scale: f64, base: &Base, density: f64) {
+    let w = row.len();
+    let value = |sum: f64| Complex::new((sum * scale / (9.0 * PI)) as f32, 0.0);
+    for x in 0..=w / 2 {
+        let (mut right, mut left) = (0.0, 0.0);
+        for oy in [-1.0, 0.0, 1.0] {
+            let yy = (dy + oy / 3.0).powi(2);
+            let [a, b, c] = [-1.0, 0.0, 1.0].map(|ox| {
+                let t2 = (yy + (x as f64 + ox / 3.0).powi(2)) * scale;
+                back(t2.sqrt(), base, density) / (1.0 + t2).powi(2)
+            });
+            right = right + a + b + c;
+            left = left + c + b + a;
+        }
+        row[x] = value(right);
+        if x > 0 && x < w - x {
+            row[w - x] = value(left);
+        }
+    }
 }
 
 fn transpose_fft(a: &[Complex<f32>], w: usize, h: usize, compact: bool) -> Result<Vec<Complex<f32>>, String> {
@@ -380,6 +386,30 @@ impl CreativeHalation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_kernel_matches_independent_signed_samples() {
+        for backing in [Backing::Air, Backing::Remjet] {
+            let base = Base { thickness_um: 125.0, index: 1.5, backing };
+            for w in [1, 2, 5, 32, 135, 256] {
+                for dy in [-19.0, 0.0, 3.0] {
+                    let scale = 0.013;
+                    let mut row = vec![Complex::new(42.0, -1.0); w];
+                    kernel_row(&mut row, dy, scale, &base, 0.17);
+                    for (x, actual) in row.iter().enumerate() {
+                        let dx = if 2 * x > w { x as f64 - w as f64 } else { x as f64 };
+                        let mut sum = 0.0;
+                        for i in 0..9 {
+                            let (oy, ox) = ((i / 3) as f64 - 1.0, (i % 3) as f64 - 1.0);
+                            let t2 = ((dy + oy / 3.0).powi(2) + (dx + ox / 3.0).powi(2)) * scale;
+                            sum += back(t2.sqrt(), &base, 0.17) / (1.0 + t2).powi(2);
+                        }
+                        assert_eq!(*actual, Complex::new((sum * scale / (9.0 * PI)) as f32, 0.0));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn decimated_corner_spill_is_symmetric_under_each_flip() {

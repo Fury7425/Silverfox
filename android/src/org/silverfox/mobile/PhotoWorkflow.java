@@ -12,46 +12,15 @@ import java.util.zip.CheckedOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
-/** Serialized by RenderController. A tab selects the next action, never the meaning of existing bytes. */
+/** Serialized by RenderController. */
 final class PhotoWorkflow {
     static final int MAX_SELECTION = 64;
     enum Status { WAITING, WORKING, FAILED, CANCELLED, PREVIEW, READY, REDUCED }
 
-    // Picker and worker tokens must never alias across modes or selections.
+    // Picker and worker tokens must never alias across selections.
     private static final AtomicLong IDS = new AtomicLong();
 
-    /** One pair per immutable selection. A tab only changes which slot the UI reads. */
-    static final class Session {
-        final PhotoWorkflow photo = new PhotoWorkflow();
-        final PhotoWorkflow patch = new PhotoWorkflow();
-        PhotoWorkflow selected = photo;
-
-        Session() { patch.settings = photo.settings.withMode(WireModels.MODE_CRYSTAL); }
-
-        void select(RenderSettings settings) {
-            photo.edit(settings.withMode(WireModels.MODE_STATISTICAL));
-            patch.edit(settings.withMode(WireModels.MODE_CRYSTAL));
-            selected = WireModels.MODE_CRYSTAL.equals(settings.mode) ? patch : photo;
-        }
-
-        void reset(int count) {
-            photo.reset(count);
-            patch.reset(count);
-        }
-
-        List<Item> all() {
-            List<Item> items = photo.snapshot();
-            items.addAll(patch.snapshot());
-            return items;
-        }
-
-        boolean locked() {
-            return photo.batch() && (photo.running || patch.running
-                    || photo.successes() > 0 || patch.successes() > 0);
-        }
-
-        PhotoWorkflow active() { return photo.running ? photo : patch.running ? patch : null; }
-    }
+    boolean locked() { return batch() && (running || successes() > 0); }
 
     /** Owns only the two sampled comparison frames, never a Developed item. */
     static final class Comparison<T> {
@@ -140,12 +109,10 @@ final class PhotoWorkflow {
     RenderSettings request;
     long generation = IDS.incrementAndGet();
     boolean running;
-    private boolean accepted;
     private final List<Item> items = new ArrayList<>();
 
     List<Item> snapshot() { return new ArrayList<>(items); }
     boolean batch() { return items.size() > 1; }
-    boolean crystal() { return request != null && WireModels.MODE_CRYSTAL.equals(request.mode); }
     int successes() {
         int count = 0;
         for (Item item : items) if (item.output != null) count++;
@@ -156,13 +123,13 @@ final class PhotoWorkflow {
     void reset(int count) {
         generation = IDS.incrementAndGet();
         request = null;
-        running = accepted = false;
+        running = false;
         items.clear();
         for (int i = 0; i < count; i++) items.add(new Item("", Status.WAITING, null, ""));
     }
 
     boolean edit(RenderSettings next) {
-        boolean changed = !settings.sameRender(next);
+        boolean changed = !settings.equals(next);
         settings = next;
         if (changed) reset(items.size());
         return changed;
@@ -170,7 +137,7 @@ final class PhotoWorkflow {
 
     boolean previewReady() {
         return items.size() == 1 && items.get(0).status == Status.PREVIEW && request != null
-                && request.sameRender(settings) && !running;
+                && request.equals(settings) && !running;
     }
 
     void cancelPreparation() { generation = IDS.incrementAndGet(); }
@@ -182,7 +149,7 @@ final class PhotoWorkflow {
     boolean completePhoto(long id, Item photo) {
         // Keep the last good JPEG until a different size finishes successfully.
         boolean replacing = !batch() && exportable(id) && items.get(0).status != photo.status;
-        if (generation != id || (!previewReady() && !replacing) || crystal() || photo.output == null
+        if (generation != id || (!previewReady() && !replacing) || photo.output == null
                 || (photo.status != Status.READY && photo.status != Status.REDUCED)) return false;
         items.set(0, photo);
         return true;
@@ -205,7 +172,6 @@ final class PhotoWorkflow {
             reset(items.size());
             request = settings;
         }
-        accepted = !crystal();
         running = true;
         return generation;
     }
@@ -214,8 +180,8 @@ final class PhotoWorkflow {
 
     boolean record(long id, int index, Item item) {
         if (!active(id) || items.get(index).output != null) return false;
-        if (item.status == Status.PREVIEW && (batch() || crystal() || item.output != null)) return false;
-        if (item.result != null && !request.mode.equals(item.result.mode)) return false;
+        if (item.status == Status.PREVIEW && (batch() || item.output != null)) return false;
+        if (item.result != null && !WireModels.MODE_STATISTICAL.equals(item.result.mode)) return false;
         items.set(index, item);
         return true;
     }
@@ -251,13 +217,8 @@ final class PhotoWorkflow {
         if (!indices.isEmpty()) generation = IDS.incrementAndGet();
     }
 
-    boolean needsApply() { return !running && crystal() && !accepted && successes() > 0; }
-    void apply(long id) {
-        if (id == generation && needsApply()) accepted = true;
-    }
-
     boolean exportable(long id) {
-        return id == generation && !running && successes() > 0 && request.sameRender(settings);
+        return id == generation && !running && successes() > 0 && request.equals(settings);
     }
 
     static void writeAndClose(List<Item> items, RenderSettings request, OutputStream stream) throws IOException {
@@ -276,8 +237,7 @@ final class PhotoWorkflow {
             for (int i = 0; i < items.size(); i++) {
                 Item item = items.get(i);
                 if (item.output == null) continue;
-                String name = InputMedia.suggestedExportFilename(item.name, request.filmId,
-                        WireModels.MODE_CRYSTAL.equals(request.mode));
+                String name = InputMedia.suggestedExportFilename(item.name, request.filmId);
                 if (item.status == Status.REDUCED) name = "smaller-" + name;
                 zip.putNextEntry(new ZipEntry((i + 1) + "-" + name));
                 item.copyTo(zip);

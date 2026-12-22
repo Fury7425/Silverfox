@@ -108,7 +108,7 @@ fn decoder(bytes: Vec<u8>) -> Result<impl ImageDecoder, EngineError> {
 pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
     let bytes = read_input(input)?;
     if sensor::is_tiff(&bytes) {
-        let raw = sensor::inspect(&bytes)?;
+        let raw = sensor::inspect(bytes)?;
         return Ok(serde_json::json!({
             "v": 1, "ok": true, "width": raw.width, "height": raw.height,
             "orientation": raw.orientation, "sensor": raw.format, "oversized": false,
@@ -126,16 +126,16 @@ pub fn inspect_input(input: &Path) -> Result<String, EngineError> {
 pub fn load_bounded_photo(input: &Path, full_resolution: bool, smaller_raw: bool) -> Result<LoadedInput, EngineError> {
     let bytes = read_input(input)?;
     let (source, source_width, source_height) = if sensor::is_tiff(&bytes) {
-        let raw = sensor::inspect(&bytes)?;
+        let raw = sensor::inspect(bytes)?;
         let mut factor = if smaller_raw { 2 } else { 1 };
         let edge = if full_resolution { 4096 } else { 2048 };
         if smaller_raw || !full_resolution {
             let sampled_edge = if full_resolution { raw.width.max(raw.height) } else { raw.raster_long_edge() };
             while sampled_edge > edge * factor { factor *= 2; }
         }
-        let photo = raw.decode(bytes, factor)?;
-        let (w, h) = if full_resolution { (photo.w, photo.h) }
-            else if raw.orientation >= 5 { (raw.height, raw.width) } else { (raw.width, raw.height) };
+        let (w, h) = if raw.orientation >= 5 { (raw.height, raw.width) } else { (raw.width, raw.height) };
+        let photo = raw.decode(factor)?;
+        let (w, h) = if full_resolution { (photo.w, photo.h) } else { (w, h) };
         (photo, w, h)
     } else {
         if smaller_raw {
@@ -221,7 +221,7 @@ fn sniff_jpeg_or_png(bytes: &[u8]) -> Result<ImageFormat, EngineError> {
     }
     Err(EngineError::new(
         ErrorCode::Input,
-        "expected JPEG, opaque PNG, supported DNG or Sony ARW",
+        "expected JPEG, opaque PNG or a supported camera RAW",
     ))
 }
 

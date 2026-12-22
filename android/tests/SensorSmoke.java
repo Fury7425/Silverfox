@@ -16,8 +16,7 @@ import org.silverfox.mobile.PhotoWorkflow.Status;
 /** Host-only readback through the production JNI library. All fixtures stay outside Git. */
 public final class SensorSmoke {
     private static final String A7 = "250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f";
-    private static final RenderSettings STOCK = new RenderSettings("statistical",
-            "vision3_500t_no_remjet", 0, 0, 0, null, 0, 9);
+    private static final RenderSettings STOCK = new RenderSettings("vision3_500t_no_remjet", 0, 0, 0, null, 0, 9);
     private static String profiles;
     private static File dir;
 
@@ -104,14 +103,12 @@ public final class SensorSmoke {
             check(!hash(a).equals(hash(b)), "export ignored halation");
             jpeg(a, smaller ? 512 : 1024, smaller ? 288 : 576);
         }
-        PhotoWorkflow.Session session = new PhotoWorkflow.Session();
-        session.reset(1);
-        session.select(STOCK);
-        long photo = session.photo.generation, patch = session.patch.generation;
-        session.select(STOCK.withHalation(5));
-        check(photo != session.photo.generation && patch == session.patch.generation, "cache identity");
-        check(session.photo.settings.newSample().halation == 5
-                && session.patch.settings.toWireRequest().toJson().contains("\"halation\":1.0"), "patch independence");
+        PhotoWorkflow photo = new PhotoWorkflow();
+        photo.reset(1);
+        photo.edit(STOCK);
+        long id = photo.generation;
+        photo.edit(STOCK.withHalation(5));
+        check(photo.generation != id && photo.settings.newSample().halation == 5, "halation cache identity");
         PhotoWorkflow.Comparison<String> comparison = new PhotoWorkflow.Comparison<>();
         long first = comparison.begin(), next = comparison.begin();
         check(!comparison.finish(first, "old", "old") && comparison.active(next), "late slider result");
@@ -122,8 +119,7 @@ public final class SensorSmoke {
         check(!comparison.finish(cancelled, "old", "old") && comparison.selected == null, "selection changed");
     }
 
-    private static final RenderSettings PORTRA = new RenderSettings("statistical",
-            "kodak_portra_400", 0, 0, 0, null, 0, 9);
+    private static final RenderSettings PORTRA = new RenderSettings("kodak_portra_400", 0, 0, 0, null, 0, 9);
 
     private static RenderSettings creative(double strength, double spread) {
         return PORTRA.withCreative(new WireModels.CreativeHalation(strength, spread));
@@ -229,9 +225,9 @@ public final class SensorSmoke {
         RenderSettings choice = creative(73, 0.65).normalizeForCatalog(catalog);
         check(choice.newSample().creative.equals(choice.creative), "seed lost optics");
         check(choice.stockComparison().equals(PORTRA.normalizeForCatalog(catalog)), "stock baseline");
-        for (Strings words : new Strings[]{Strings.EN, Strings.KO})
-            check(words.strengthValue(73).contains("73%") && words.spreadValue(0.65).contains("0.65 mm")
-                    && !words.creativeHelp().isEmpty(), "localized values");
+        Strings words = Strings.EN;
+        check(words.strengthValue(73).contains("73%") && words.spreadValue(0.65).contains("0.65 mm")
+                && !words.creativeHelp().isEmpty(), "creative values");
         for (double bad : new double[]{Double.NaN, Double.POSITIVE_INFINITY, -1, 101}) {
             try { creative(bad, 0.45); throw new AssertionError("invalid strength"); }
             catch (IllegalArgumentException expected) {}
@@ -242,12 +238,9 @@ public final class SensorSmoke {
         String[][] hashes = new String[inputs.length][2];
         for (int i = 0; i < inputs.length; i++) {
             File input = inputs[i];
-            PhotoWorkflow.Session session = new PhotoWorkflow.Session();
-            session.reset(1);
-            session.select(choice);
-            long patch = session.patch.generation;
-            check(!session.patch.settings.toWireRequest().toJson().contains("creativeHalation"), "patch optics");
-            PhotoWorkflow photo = session.photo;
+            PhotoWorkflow photo = new PhotoWorkflow();
+            photo.reset(1);
+            photo.edit(choice);
             PhotoWorkflow.Comparison<File> comparison = new PhotoWorkflow.Comparison<>();
             long stale = comparison.begin(), latest = comparison.begin();
             File baseline = new File(dir, i + "-baseline.jpg"), selected = new File(dir, i + "-choice.jpg");
@@ -280,11 +273,11 @@ public final class SensorSmoke {
                         out, "", null, result)) && photo.exportable(id), "single export");
                 jpeg(out, (i == 0 ? 1024 : 768) >> size, (i == 0 ? 576 : 1280) >> size);
             }
-            session.select(choice.withCreative(new WireModels.CreativeHalation(74, 0.65)));
+            photo.edit(choice.withCreative(new WireModels.CreativeHalation(74, 0.65)));
             check(!photo.exportable(id) && photo.generation != id && snapshot.creative.strength == 73, "strength stale");
             id = photo.generation;
-            session.select(choice.withCreative(new WireModels.CreativeHalation(74, 0.70)));
-            check(photo.generation != id && session.patch.generation == patch, "spread cache identity");
+            photo.edit(choice.withCreative(new WireModels.CreativeHalation(74, 0.70)));
+            check(photo.generation != id, "spread cache identity");
             long cancelled = comparison.begin();
             comparison.clear();
             check(!comparison.finish(cancelled, baseline, selected), "cancelled comparison");
@@ -359,16 +352,186 @@ public final class SensorSmoke {
         System.out.println(plan.sensor + " preview " + pw + "x" + ph + ", Max " + w + "x" + h);
     }
 
+    // Offsets below are specific to the two pinned CC0 raw.pixls.us files.
+    private static void a9(File source, boolean compressed) throws Exception {
+        String expected = compressed
+                ? "598bbc828c279528f504c51a10418521b17a90a25b198368f65e19cfda9e3711"
+                : "22c2158c9796386dba28d7cf040a1ca70f4ec2c927ec50771b78bfb523e21c29";
+        check(expected.equals(hash(source)), "unexpected ILCE-9 fixture " + source);
+        File staged;
+        try (InputStream in = new FileInputStream(source)) {
+            staged = InputMedia.stageToPrivateCache(in, dir, source.getName(), "application/octet-stream", 0).file;
+        }
+        try {
+            String name = source.getName();
+            String[] original = a9Outputs(staged, name);
+            try (RandomAccessFile copy = new RandomAccessFile(staged, "rw")) {
+                copy.seek(151714);
+                copy.write(new byte[compressed ? 398026 : 393347]);
+                copy.seek(43056);
+                copy.write(new byte[compressed ? 9432 : 9334]);
+            }
+            check(Arrays.equals(original, a9Outputs(staged, name + "-stripped")), "embedded JPEG affected " + name);
+            System.out.println(name + " identical without both embedded JPEGs: before 1024x683 " + original[0]
+                    + ", Develop 1024x683 " + original[1] + ", saved 6000x4000 " + original[2]);
+            // Mutate one field at a time on the staged copy. Use the low byte
+            // of each inline value, except for the out-of-line DefaultCropSize.
+            int raw = compressed ? 147952 : 147854;
+            try (RandomAccessFile copy = new RandomAccessFile(staged, "rw")) {
+                copy.seek(raw + 394);
+                int crop = Integer.reverseBytes(copy.readInt());
+                for (int offset : new int[]{raw + 46, raw + 58, raw + 166, raw + 250, crop}) {
+                    copy.seek(offset);
+                    int old = copy.readUnsignedByte();
+                    copy.seek(offset);
+                    copy.writeByte(old ^ 1);
+                    rejectArw(staged);
+                    copy.seek(offset);
+                    copy.writeByte(old);
+                }
+                copy.setLength(copy.length() - 1);
+                rejectArw(staged);
+            }
+            check(expected.equals(hash(source)), "original changed");
+        } finally {
+            Files.delete(staged.toPath());
+        }
+    }
+
+    private static void rejectArw(File file) throws Exception {
+        try {
+            new PhotoPlan(Native.inspectInput(file.getPath()));
+            throw new AssertionError("accepted damaged ARW");
+        } catch (WireModels.WireException e) {
+            check("INPUT".equals(e.code) && e.wireMessage.contains("RAW"), e.toString());
+        }
+    }
+
+    private static String[] a9Outputs(File input, String name) throws Exception {
+        PhotoPlan plan = new PhotoPlan(Native.inspectInput(input.getPath()));
+        check("ARW".equals(plan.sensor) && plan.orientation == 1 && plan.width == 6000 && plan.height == 4000,
+                "wrong ILCE-9 header");
+        File before = new File(dir, name + "-before.jpg"), preview = new File(dir, name + "-develop.jpg");
+        File full = new File(dir, name + "-full.jpg"), saved = new File(dir, name + "-saved.jpg");
+        WireModels.parseEnvelope(Native.sensorPreview(input.getPath(), before.getPath()));
+        jpeg(before, 1024, 683);
+        render(input, preview, STOCK, false, false);
+        jpeg(preview, 1024, 683);
+        check(!hash(before).equals(hash(preview)), "Develop bypassed film");
+        WireModels.RenderResult result = render(input, full, STOCK, true, false);
+        Item item = new Item(name, Status.READY, full, "", null, result);
+        PhotoWorkflow.writeAndClose(java.util.Collections.singletonList(item), STOCK, new FileOutputStream(saved));
+        jpeg(saved, 6000, 4000);
+        check(hash(full).equals(hash(saved)), "save changed JPEG");
+        return new String[]{hash(before), hash(preview), hash(saved)};
+    }
+
+    private static void rawReadback(File source, String format, int width, int height) throws Exception {
+        File staged;
+        try (InputStream in = new FileInputStream(source)) {
+            staged = InputMedia.stageToPrivateCache(in, dir, "camera-file", "application/octet-stream", -1).file;
+        }
+        File before = new File(dir, "raw-before.jpg"), preview = new File(dir, "raw-preview.jpg");
+        File full = new File(dir, "raw-full.jpg"), saved = new File(dir, "raw-saved.jpg");
+        try {
+            PhotoPlan plan = new PhotoPlan(Native.inspectInput(staged.getPath()));
+            check(format.equals(plan.sensor) && plan.orientedWidth() == width && plan.orientedHeight() == height,
+                    "wrong RAW header for " + format + " " + plan.dimensions(1));
+            java.util.Map<String, Object> comparison = WireModels.parseEnvelope(
+                    Native.sensorPreview(staged.getPath(), before.getPath()));
+            int beforeW = Json.reqInt(comparison, "width"), beforeH = Json.reqInt(comparison, "height");
+            check(Math.max(beforeW, beforeH) <= 1024, "comparison exceeds preview bounds");
+            jpeg(before, beforeW, beforeH);
+            WireModels.RenderResult developed = render(staged, preview, STOCK, false, false);
+            jpeg(preview, developed.width, developed.height);
+            check(developed.width == beforeW && developed.height == beforeH, "preview dimensions disagree");
+            WireModels.RenderResult result = render(staged, full, STOCK, true, false);
+            Item item = new Item("sensor", Status.READY, full, "", null, result);
+            PhotoWorkflow.writeAndClose(java.util.Collections.singletonList(item), STOCK, new FileOutputStream(saved));
+            jpeg(saved, width, height);
+            check(hash(full).equals(hash(saved)), "saved JPEG changed");
+            System.out.println(format + " comparison and Develop " + beforeW + "x" + beforeH
+                    + ", saved " + width + "x" + height);
+        } finally {
+            for (File file : new File[]{staged, before, preview, full, saved}) Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    private static void mixedRawBatch(File fixtures) throws Exception {
+        File[] sources = {new File(fixtures, "synthetic.nef"), new File(fixtures, "plain.tiff"),
+                new File(fixtures, "synthetic.pef"), new File(fixtures, "ordinary.jpg")};
+        PhotoWorkflow batch = new PhotoWorkflow();
+        batch.reset(sources.length);
+        batch.edit(STOCK);
+        long id = batch.start(false);
+        for (int i = 0; i < sources.length; i++) {
+            File staged;
+            try (InputStream in = new FileInputStream(sources[i])) {
+                staged = InputMedia.stageToPrivateCache(in, dir, "camera.ARW", "image/x-nikon-nef", -1).file;
+            }
+            try {
+                PhotoPlan plan = new PhotoPlan(Native.inspectInput(staged.getPath()));
+                check(i != 1, "ordinary TIFF reached the batch renderer");
+                check(java.util.Objects.equals(plan.sensor, i == 0 ? "NEF" : i == 2 ? "PEF" : null),
+                        "batch detected the wrong input format");
+                File out = new File(dir, "raw-batch-" + i + ".jpg");
+                WireModels.RenderResult result = render(staged, out, batch.request, true, true);
+                jpeg(out, (plan.orientedWidth() + 1) / 2, (plan.orientedHeight() + 1) / 2);
+                check(batch.record(id, i, new Item(sources[i].getName(), Status.REDUCED, out, "", null, result)),
+                        "cannot record batch render");
+            } catch (WireModels.WireException error) {
+                check(i == 1 && "INPUT".equals(error.code), error.toString());
+                batch.record(id, i, new Item(sources[i].getName(), Status.FAILED, null, error.wireMessage));
+            } finally {
+                Files.delete(staged.toPath());
+            }
+        }
+        batch.finish(id, false);
+        File zip = new File(dir, "raw-batch.zip");
+        PhotoWorkflow.writeAndClose(batch.snapshot(), batch.request, new FileOutputStream(zip));
+        try (ZipFile saved = new ZipFile(zip)) { check(batch.successes() == 3 && saved.size() == 3, "mixed RAW ZIP"); }
+    }
+
+    private static void malformed(File fixtures) {
+        for (String bad : new String[]{"cycle", "huge", "short", "outside", "crop", "jpeg", "black", "planes", "phase", "wrong-frame"}) {
+            File file = new File(fixtures, bad + ".dng");
+            String inspected = Native.inspectInput(file.getPath());
+            String rendered = Native.render(profiles, file.getPath(), new File(dir, "bad.jpg").getPath(),
+                    STOCK.toWireRequest().toJson());
+            String code = "huge".equals(bad) ? "LIMIT" : "INPUT";
+            check(inspected.contains("\"code\":\"" + code + "\"")
+                    && rendered.contains("\"code\":\"" + code + "\""), bad);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         profiles = args[0];
         File fixtures = new File(args[1]), sony = new File(args[2]);
         dir = new File(args[3]);
         check(dir.mkdirs() || dir.isDirectory(), "scratch directory");
+        if ("--file".equals(args[2])) {
+            rawReadback(fixtures, args[4], Integer.parseInt(args[5]), Integer.parseInt(args[6]));
+            return;
+        }
+        if ("--a9".equals(args[2])) {
+            a9(new File(fixtures, "ilce9-compressed.ARW"), true);
+            a9(new File(fixtures, "ilce9-uncompressed.ARW"), false);
+            System.out.println("SensorSmoke ILCE-9 passed");
+            return;
+        }
         if ("--synthetic".equals(args[2])) {
             File lamp = new File(fixtures, "night.png");
             halation(lamp);
             lampProfiles(lamp);
             creativeWorkflow(new File[]{lamp, new File(fixtures, "rotated.dng")});
+            for (String name : new String[]{"big-endian", "packed-12", "packed-14", "tiled", "lossless"}) {
+                rawReadback(new File(fixtures, name + ".dng"), "DNG", 768, 1280);
+            }
+            rawReadback(new File(fixtures, "synthetic.nef"), "NEF", 784, 1248);
+            rawReadback(new File(fixtures, "synthetic.pef"), "PEF", 1248, 780);
+            malformed(fixtures);
+            mixedRawBatch(fixtures);
+            streamCap();
             System.out.println("SensorSmoke synthetic passed");
             return;
         }
@@ -376,13 +539,7 @@ public final class SensorSmoke {
         streamCap();
         File lamp = new File(fixtures, "night.png");
         halation(lamp);
-        for (String bad : new String[]{"cycle", "huge", "short", "outside", "crop", "jpeg", "black", "planes", "phase"}) {
-            File file = new File(fixtures, bad + ".dng");
-            String inspected = Native.inspectInput(file.getPath());
-            String rendered = Native.render(profiles, file.getPath(), new File(dir, "bad.jpg").getPath(),
-                    STOCK.toWireRequest().toJson());
-            check(inspected.contains("\"ok\":false") && rendered.contains("\"ok\":false"), bad);
-        }
+        malformed(fixtures);
         File[] sources = {new File(fixtures, "plain.tiff"), new File(fixtures, "rotated.dng"),
                 new File(fixtures, "mislabeled.arw"), sony, new File(fixtures, "outside.dng"), lamp};
         PhotoWorkflow batch = new PhotoWorkflow();

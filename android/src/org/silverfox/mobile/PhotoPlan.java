@@ -10,7 +10,7 @@ final class PhotoPlan {
     PhotoPlan(String header) throws WireModels.WireException {
         Map<String, Object> fields = WireModels.parseEnvelope(header);
         sensor = fields.containsKey("sensor") ? Json.reqString(fields, "sensor") : null;
-        if (sensor != null && !"DNG".equals(sensor) && !"ARW".equals(sensor))
+        if (sensor != null && !sensor.matches("[A-Z0-9]{2,8}"))
             throw new WireModels.WireException("bad_header", "Unknown sensor type");
         width = Json.reqInt(fields, "width");
         height = Json.reqInt(fields, "height");

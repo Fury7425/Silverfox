@@ -35,7 +35,6 @@ public final class WorkflowSmoke {
         try {
             testSamples();
             testGuidance();
-            testTiming();
             testGestures();
             byte[] photo = fixture();
             testStreams(dir, photo, args[0]);
@@ -46,7 +45,7 @@ public final class WorkflowSmoke {
             testGenerations(dir);
             testExports(dir, args[0]);
             testBatch(dir, args[0], photo);
-            System.out.println("WorkflowSmoke passed: samples, JPEG, ETA, gestures, streams, cancellation, independent caches, save close, EN/KO, full and smaller exports, batch, ZIP retry");
+            System.out.println("WorkflowSmoke passed: samples, JPEG, gestures, streams, cancellation, photo cache, save close, English UI, full and smaller exports, batch, ZIP retry");
         } finally {
             for (File file : dir.toFile().listFiles()) Files.delete(file.toPath());
             Files.delete(dir);
@@ -73,10 +72,9 @@ public final class WorkflowSmoke {
         PhotoPlan portrait = header(6720, 4480, 6);
         check(portrait.dimensions(1).equals("4480 × 6720") && portrait.dimensions(2).equals("2240 × 3360")
                 && !portrait.validSample(1, 1120, 1680), "real oriented dimensions");
-        for (Strings w : new Strings[]{Strings.EN, Strings.KO}) {
-            check(w.exportSize(portrait.dimensions(1)).contains("4480 × 6720")
-                    && w.previewSize(portrait.dimensions(1), null).contains("4480 × 6720"), "maximum before and after");
-        }
+        Strings w = Strings.EN;
+        check(w.exportSize(portrait.dimensions(1)).contains("4480 × 6720")
+                && w.previewSize(portrait.dimensions(1), null).contains("4480 × 6720"), "maximum before and after");
         for (int[] dimensions : new int[][]{{5000, 2501}, {16384, 100}, {7999, 8001}, {8000, 8000}}) {
             PhotoPlan plan = header(dimensions[0], dimensions[1], 6);
             int n = plan.exportSample(true);
@@ -105,25 +103,19 @@ public final class WorkflowSmoke {
     }
 
     private static void testGuidance() {
-        for (Strings w : new Strings[]{Strings.EN, Strings.KO}) {
-            String help = w.workflow(false, false, w.saveAction(false, false, false));
-            check(help.contains(w.openPhoto + " → " + w.process(false, false) + " → "
-                    + w.saveAction(false, false, false)) && help.contains("Android")
-                    && help.contains(w.ko ? "미리보기" : "preview"), "photo steps");
-            check(w.workflow(false, false, w.smallerPhoto()).contains(w.smallerPhoto())
-                    && w.workflow(false, false, w.sizeChoice()).contains(w.sizeChoice()), "reduced steps");
-            String patch = w.workflow(true, false, w.saveAction(true, false, false));
-            check(patch.contains(w.process(true, false) + " → " + w.saveAction(true, false, false))
-                    && patch.contains(w.keepPatch(false)),
-                    "patch steps and Keep");
-            check(w.workflow(true, true, w.saveAction(true, true, false)).contains("JPEG")
-                    && w.workflow(false, true, w.saveAction(false, true, false)).contains("JPEG")
-                    && w.discardQuestion().contains(w.ko ? "패치 ZIP" : "patch ZIP")
-                    && w.discardQuestion().contains(w.ko ? "사진 ZIP" : "photo ZIP")
-                    && w.discardQuestion().contains("JPEG"), "separate archives");
-            check(w.saved("renamed.jpg").endsWith("renamed.jpg")
-                    && w.saved(null).equals(w.ko ? "저장했습니다" : "Saved"), "save notice");
-        }
+        Strings w = Strings.EN;
+        String help = w.workflow(false, w.saveAction(false));
+        check(help.contains(w.openPhoto + " → " + w.process(false) + " → " + w.saveAction(false))
+                && help.contains("Android") && help.contains("preview"), "photo steps");
+        check(w.workflow(false, w.smallerPhoto()).contains(w.smallerPhoto())
+                && w.workflow(false, w.sizeChoice()).contains(w.sizeChoice()), "reduced steps");
+        check(w.workflow(true, w.saveAction(true)).contains("JPEG")
+                && w.discardQuestion().contains("photo ZIP"), "batch archive");
+        check(w.saved("renamed.jpg").endsWith("renamed.jpg") && w.saved(null).equals("Saved"), "save notice");
+        check("Light mode".equals(w.lightMode) && "Dark mode".equals(w.darkMode), "theme labels");
+        check(w.emptyBody.contains("96 MiB / 32 MP") && w.errRawNotSupported.contains("NEF and PEF")
+                && w.allFiles().contains("All files"), "RAW guidance");
+        check(RenderSettings.defaults().toWireRequest().toJson().contains("\"mode\":\"statistical\""), "Develop only");
     }
 
     private static void testSaveLifecycle(Path dir) throws Exception {
@@ -168,23 +160,6 @@ public final class WorkflowSmoke {
                 && run.snapshot().get(1) == full, "review invalidates just one item");
         long retry = run.start(true);
         check(run.active(retry) && run.snapshot().get(1) == full, "review allows retry without losing success");
-    }
-
-    private static void testTiming() {
-        CrystalProgress progress = new CrystalProgress();
-        check(progress.fraction < 0 && progress.seconds < 0, "unknown before computation");
-        progress.update(0, 10000);
-        progress.update(.1, 11000);
-        check(progress.seconds < 0, "insufficient evidence");
-        progress.update(.25, 12000);
-        check(progress.seconds == 6, "exclude setup");
-        progress.update(.5, 16000);
-        check(progress.seconds == 6, "adapt to slower tiles");
-        progress.update(.4, 17000);
-        progress.update(Double.NaN, 18000);
-        check(progress.fraction == .5, "reject regressions");
-        progress.update(1, 19000);
-        check(progress.seconds < 0, "unknown while finishing");
     }
 
     private static byte[] fixture() throws IOException {
@@ -341,15 +316,12 @@ public final class WorkflowSmoke {
     }
 
     private static void testGenerations(Path dir) {
-        PhotoWorkflow.Session session = new PhotoWorkflow.Session();
-        session.reset(1);
-        RenderSettings chosen = new RenderSettings("statistical", "kodak_portra_400", 0, 1.5, .7, null, 0, 19);
-        session.select(chosen);
-        PhotoWorkflow photo = session.photo, patch = session.patch;
+        PhotoWorkflow photo = new PhotoWorkflow();
+        photo.reset(1);
+        RenderSettings chosen = new RenderSettings("kodak_portra_400", 0, 1.5, .7, null, 0, 19);
+        photo.edit(chosen);
         check(!photo.running && photo.request == null, "settings never auto-render");
         long id = photo.start(false);
-        session.select(chosen.withMode("crystal"));
-        check(photo.active(id) && !patch.running, "tab preserves work");
         Item preview = new Item("source", Status.PREVIEW, null, "");
         check(photo.record(id, 0, preview), "preview delivered");
         photo.finish(id, false);
@@ -357,30 +329,20 @@ public final class WorkflowSmoke {
         photo.cancelPreparation();
         Item ready = new Item("source", Status.READY, dir.resolve("result.jpg").toFile(), "");
         check(!photo.completePhoto(id, ready) && photo.previewReady(), "late full render rejected");
-        long inspect = patch.start(false);
-        session.select(chosen);
-        check(patch.record(inspect, 0, ready), "background patch delivered");
-        patch.finish(inspect, false);
-        check(patch.needsApply() && patch.exportable(inspect), "direct Save Patch");
-        patch.apply(id);
-        check(patch.needsApply(), "stale keep");
-        patch.apply(inspect);
-        check(!patch.needsApply() && photo.previewReady(), "keep leaves preview intact");
-        session.select(new RenderSettings(chosen.mode, chosen.filmId, 0, 1.5, .9, null, 0, 19));
-        check(!photo.previewReady() && patch.exportable(inspect), "grain strength does not invalidate patch");
+        photo.edit(new RenderSettings(chosen.filmId, 0, 1.5, .9, null, 0, 19));
+        check(!photo.previewReady(), "grain strength invalidates preview");
         long develop = photo.start(false);
         RenderSettings next = chosen.newSample();
-        check(next.equals(new RenderSettings(chosen.mode, chosen.filmId, 0, 1.5, .7, null, 0, 20)),
+        check(next.equals(new RenderSettings(chosen.filmId, 0, 1.5, .7, null, 0, 20)),
                 "only seed changes");
-        session.select(next);
-        check(!photo.record(develop, 0, ready) && !patch.exportable(inspect)
-                && session.active() == null, "seed invalidates both without auto-render");
+        photo.edit(next);
+        check(!photo.record(develop, 0, ready) && !photo.running, "seed invalidates without auto-render");
         long failed = photo.start(false);
         photo.record(failed, 0, new Item("source", Status.FAILED, null, "bad"));
         photo.finish(failed, false);
-        check(!photo.exportable(failed) && !patch.exportable(inspect), "no fallback on failure");
+        check(!photo.exportable(failed), "no fallback on failure");
         long newer = photo.start(false);
-        session.reset(1);
+        photo.reset(1);
         check(!photo.record(newer, 0, ready) && !photo.exportable(newer), "failed replacement import");
     }
 
@@ -405,21 +367,10 @@ public final class WorkflowSmoke {
         ImageIO.write(new BufferedImage(3072, 2048, BufferedImage.TYPE_INT_RGB), "png", source);
         byte[] original = Files.readAllBytes(source.toPath());
         PhotoPlan plan = new PhotoPlan(Native.inspectInput(source.getPath()));
-        PhotoWorkflow.Session session = new PhotoWorkflow.Session();
-        session.reset(1);
-        RenderSettings settings = new RenderSettings("crystal", "kodak_tri_x_400", 0, 0, 1, null, 0, 9);
-        session.select(settings);
-        PhotoWorkflow patch = session.patch, photo = session.photo;
-        long patchId = patch.start(false);
-        File patchFile = dir.resolve("patch.jpg").toFile();
-        WireModels.RenderResult area = PhotoRender.render(profiles, source, patchFile, patch.request, plan,
-                false, plan.previewSample(), WorkflowSmoke::subsample, null);
-        check(area.width == 250 && area.height == 250, "standalone central patch");
-        Item kept = new Item("source", Status.READY, patchFile, "", null, area);
-        patch.record(patchId, 0, kept);
-        patch.finish(patchId, false);
-        byte[] patchBytes = Files.readAllBytes(patchFile.toPath());
-        session.select(settings.withMode("statistical"));
+        PhotoWorkflow photo = new PhotoWorkflow();
+        photo.reset(1);
+        RenderSettings settings = new RenderSettings("kodak_tri_x_400", 0, 0, 1, null, 0, 9);
+        photo.edit(settings);
         long photoId = photo.start(false);
         File preview = dir.resolve("preview.jpg").toFile();
         WireModels.RenderResult small = PhotoRender.render(profiles, source, preview, photo.request, plan,
@@ -436,24 +387,19 @@ public final class WorkflowSmoke {
                 "export from original after preview removed");
         check(Arrays.equals(original, Files.readAllBytes(source.toPath())), "staged source pristine");
         for (int n = 0; n < 3; n++) {
-            session.select(settings);
-            check(session.selected.complete() && patch.exportable(patchId), "patch cache hit");
-            patch.apply(patchId);
             ByteArrayOutputStream saved = new ByteArrayOutputStream();
-            patch.snapshot().get(0).copyTo(saved);
-            check(Arrays.equals(patchBytes, saved.toByteArray()), "unchanged patch copied");
-            session.select(settings.withMode("statistical"));
-            check(photo.exportable(photoId) && photo.snapshot().get(0) == whole, "independent photo retained");
+            photo.snapshot().get(0).copyTo(saved);
+            check(Arrays.equals(Files.readAllBytes(full.toPath()), saved.toByteArray()), "unchanged photo copied");
+            check(photo.exportable(photoId) && photo.snapshot().get(0) == whole, "photo retained");
             try {
-                patch.start(false);
+                photo.start(false);
                 throw new AssertionError("unexpected repeat simulation");
             } catch (IllegalStateException expected) {}
         }
-        session.reset(2);
-        check(!photo.exportable(photoId) && !patch.exportable(patchId), "new selection clears both caches");
+        photo.reset(2);
+        check(!photo.exportable(photoId), "new selection clears cache");
         long batch = photo.start(false);
         check(!photo.record(batch, 0, new Item("preview", Status.PREVIEW, null, "")), "batch rejects preview");
-        check(!photo.record(batch, 0, kept), "batch rejects wrong mode");
         photo.record(batch, 0, whole);
         File big = dir.resolve("large.png").toFile();
         ImageIO.write(new BufferedImage(5000, 2600, BufferedImage.TYPE_INT_RGB), "png", big);

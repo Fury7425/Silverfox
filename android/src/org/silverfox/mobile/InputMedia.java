@@ -29,6 +29,17 @@ public final class InputMedia {
             ".rw2", ".orf", ".pef", ".srw", ".3fr", ".iiq", ".tif", ".tiff"
     };
 
+    static String[] pickerMimeTypes() {
+        return new String[]{
+                "image/jpeg", "image/png", "image/tiff", "image/x-tiff",
+                "image/x-adobe-dng", "image/dng", "image/x-dng",
+                "image/x-sony-arw", "image/arw", "image/x-arw",
+                "image/x-nikon-nef", "image/nef", "image/x-nef",
+                "image/x-pentax-pef", "image/pef", "image/x-pef",
+                "image/x-raw", "image/raw", "application/x-raw", "application/octet-stream"
+        };
+    }
+
     private static final AtomicBoolean swept = new AtomicBoolean();
 
     // Only these scratch files are never restored. A completed input or sample may
@@ -92,7 +103,8 @@ public final class InputMedia {
             String m = mimeType.toLowerCase(Locale.US);
             if (m.contains("dng") || m.contains("raw") || m.contains("tiff")
                     || m.contains("nef") || m.contains("cr2") || m.contains("cr3")
-                    || m.contains("arw") || m.contains("raf") || m.contains("orf")) {
+                    || m.contains("arw") || m.contains("raf") || m.contains("orf")
+                    || m.contains("pef") || m.contains("nrw") || m.contains("rw2")) {
                 return true;
             }
         }
@@ -126,22 +138,21 @@ public final class InputMedia {
                 && (head[7] & 0xFF) == 0x0A;
     }
 
+    private static boolean isClassicTiff(byte[] head, int len) {
+        return len >= 4 && (head[0] == 'I' && head[1] == 'I' && head[2] == 42 && head[3] == 0
+                || head[0] == 'M' && head[1] == 'M' && head[2] == 0 && head[3] == 42);
+    }
+
     public static boolean isRawOrTiffMagic(byte[] head, int len) {
+        if (isClassicTiff(head, len)) return true;
         if (len >= 4) {
             int b0 = head[0] & 0xFF;
             int b1 = head[1] & 0xFF;
             int b2 = head[2] & 0xFF;
             int b3 = head[3] & 0xFF;
-            // Little-endian TIFF / DNG / NEF / ARW / CR2 ("II*\0")
-            if (b0 == 0x49 && b1 == 0x49 && b2 == 0x2A && b3 == 0x00) {
-                return true;
-            }
-            // Big-endian TIFF / DNG ("MM\0*")
-            if (b0 == 0x4D && b1 == 0x4D && b2 == 0x00 && b3 == 0x2A) {
-                return true;
-            }
             // Olympus ORF ("IIRO" / "IIRS") or Panasonic RW2 ("IIU\0")
-            if (b0 == 0x49 && b1 == 0x49 && (b2 == 0x52 || b2 == 0x55)) {
+            if (b0 == 'I' && b1 == 'I'
+                    && (b2 == 'R' && (b3 == 'O' || b3 == 'S') || b2 == 'U' && b3 == 0)) {
                 return true;
             }
         }
@@ -198,7 +209,7 @@ public final class InputMedia {
             ext = "jpg";
         } else if (isPngMagic(header, headRead)) {
             ext = "png";
-        } else if (headRead >= 4 && header[0] == 'I' && header[1] == 'I' && header[2] == 42 && header[3] == 0) {
+        } else if (isClassicTiff(header, headRead)) {
             ext = "raw";
         } else if (isRawOrTiffMagic(header, headRead) || looksLikeRawHint(displayName, mimeType)) {
             throw new MediaException(ErrorKind.RAW_NOT_SUPPORTED, "Unsupported RAW or TIFF variant");
@@ -278,7 +289,7 @@ public final class InputMedia {
         }
     }
 
-    public static String suggestedExportFilename(String sourceDisplayName, String filmId, boolean crystalMode) {
+    public static String suggestedExportFilename(String sourceDisplayName, String filmId) {
         String stem = "silverfox";
         if (sourceDisplayName != null && !sourceDisplayName.trim().isEmpty()) {
             String base = sourceDisplayName.trim();
@@ -296,7 +307,6 @@ public final class InputMedia {
             }
         }
         String suffix = (filmId != null && !filmId.isEmpty()) ? ("_" + filmId) : "";
-        String modeTag = crystalMode ? "_crystal_patch" : "";
-        return stem + suffix + modeTag + ".jpg";
+        return stem + suffix + ".jpg";
     }
 }
