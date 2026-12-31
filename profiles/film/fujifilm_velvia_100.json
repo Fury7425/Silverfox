@@ -192,7 +192,7 @@
   "sharpness": "fujifilm_professional_data_guide_2005, page 24; split between layers as in kodak_ektachrome_100",
   "crystals": "inferred: sizes from the published curve at 6 photons per crystal, counts from the grain, thickness from US 6,696,232",
   "interaction": "estimate",
-  "halation": "calculated from the crystals' light absorption and the base reflection, with a strong antihalation layer (spektrafilm's label): grey antihalation silver estimated at 0.25 g/m2, twice the consumer films of US 6,696,232",
+  "halation": "calculated from the crystals' light absorption and the base reflection, with an antihalation layer under the emulsion (drawn in Fujifilm's data sheets; grey silver bleached in processing, per Kodak's patents): grey silver estimated at 0.25 g/m2, twice the samples of US 6,696,232",
   "dye cloud size": "starting estimate"
  },
  "mtf_cycles": [2.5, 3.2, 4, 5, 6, 7.5, 9, 11, 13, 15.5, 18, 21, 24, 28, 32, 36, 40, 45, 50, 55, 60, 65, 70, 75, 80],

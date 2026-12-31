@@ -188,9 +188,15 @@ def interaction(F, slide):
 # ---- halation: light that passes all layers, reflects at the back of the base and comes up again
 GREY_SILVER = np.array([.39, .33, .33])/.269     # density per g/m2 of grey antihalation silver in blue, green, red light (US 5,318,885)
 AH_SILVER = .129                                 # g/m2, mean of samples 101 and 106 of US 6,696,232 (consumer films)
-AH_SILVER_STRONG = .25                           # [estimate] g/m2 for films spektrafilm marks "antihalation: strong" (its consumer films are "weak"). Chosen so the halo is
-                                                 # about a third of the patent films', since reviews give the red glow to CineStill-type film only and not to Portra
-STRONG_AH = ("kodak_portra_160", "kodak_portra_400", "kodak_portra_800", "kodak_ektar_100", "fujifilm_pro_400h", "fujifilm_provia_100f", "fujifilm_velvia_100", "kodak_ektachrome_100")
+AH_SILVER_STRONG = .25                           # [estimate] g/m2 for every colour still film. Fuji's data sheets draw the same antihalation layer in consumer (Fujifilm 200,
+                                                 # Superia 400) and professional films (Pro 400H, Velvia 100F); Kodak's sheets are silent. Chosen so the halo is about a
+                                                 # third of the patent films', since reviews give the red glow to CineStill-type film only
+BACKING_SOURCE = {"kodak_verita_200d": "an anti-halation undercoat (Kodak's Verita 200D technical information), taken as rem-jet, which Kodak says it controls halation better than",
+                  "kodak_kodachrome_64": "rem-jet backing, removed in K-14; reflection assumed 1 %"}
+REMJET_SOURCE = "rem-jet reflection assumed 1 %; Kodak is replacing rem-jet with an anti-halation undercoat that it says controls halation better"
+AH_SOURCE = "with an antihalation layer under the emulsion (drawn in Fujifilm's data sheets; grey silver bleached in processing, per Kodak's patents): grey silver estimated at 0.25 g/m2, twice the samples of US 6,696,232"
+STRONG_AH = ("kodak_portra_160", "kodak_portra_400", "kodak_portra_800", "kodak_ektar_100", "fujifilm_pro_400h", "fujifilm_provia_100f", "fujifilm_velvia_100", "kodak_ektachrome_100",
+             "kodak_gold_200", "kodak_ultramax_400", "fujifilm_c200", "fujifilm_xtra_400")
 BACKSCATTER = .87                                # [inferred] share of light one colour's layers let through forwards; undeveloped film reflects about a third of the light
 YELLOW_FILTER = 1.0                              # [inferred] density of the filter layer under the blue layers in blue light
 def halation(s, backing):
@@ -304,7 +310,7 @@ def colour(pid):
     p["sources"].pop("interaction, scatter, halation, grain", None)
     write(p, fits, {"grain": grain, "sharpness": sharp, "crystals": "inferred: sizes from the published curve at 6 photons per crystal, counts from the grain, thickness from US 6,696,232",
                     "interaction": "estimate" if slide else ("strength measured on two consumer films in US 6,696,232, times 1.3 as an estimate for Kodak's \"ultra-vivid color\" (E-4046), " if pid == "kodak_ektar_100" else "strength measured on two consumer films in US 6,696,232, ")+"split between layers as in Vision 500T (US 5,985,529)" if pid in VIVID else "fitted to a measured ColorChecker print from Vision 500T, US 5,985,529",
-                    "halation": "calculated from the crystals' light absorption and the base reflection, "+("rem-jet reflection assumed 1 %" if p["process"] in ("ECN-2", "K-14") else "with a strong antihalation layer (spektrafilm's label): grey antihalation silver estimated at 0.25 g/m2, twice the consumer films of US 6,696,232" if pid in STRONG_AH else "with grey antihalation silver as in US 6,696,232 and 5,318,885"), "dye cloud size": "starting estimate"})
+                    "halation": "calculated from the crystals' light absorption and the base reflection, "+(BACKING_SOURCE.get(pid, REMJET_SOURCE) if p["process"] in ("ECN-2", "K-14") else AH_SOURCE if pid in STRONG_AH else "with grey antihalation silver as in US 6,696,232 and 5,318,885"), "dye cloud size": "starting estimate"})
     report(fits[0]); return fits[0]
 
 def silver_film(pid, thick, rms, dye_image=False):

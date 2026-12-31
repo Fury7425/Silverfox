@@ -15,7 +15,7 @@ This covers every profile whose "sources" entry names spektrafilm.
 - Vision3 250D's and Verita 200D's dyes changed by the mean change of the three Vision3 films above.
 - Curves refitted as crystal sizes (sublayers with a diameter and a count) by filmprof/crystals.py; the curves themselves move by less than 0.02.
 - Added from published measurements: grain, sharpness, layer interaction of negative films, developers with times and temperatures. Each profile's "sources" entry names the sheet or patent.
-- Added by calculation: halation. Films spektrafilm marks "antihalation: strong" use an estimated 0.25 g/m2 of antihalation silver, the others the 0.129 of US 6,696,232 (2026-12-30).
+- Added by calculation: halation. Every colour still film uses an estimated 0.25 g/m2 of antihalation silver, twice the samples of US 6,696,232, since Fujifilm's data sheets draw the layer in consumer and professional films alike (2026-12-30).
 - Ektar 100: layer interaction 1.3 times the consumer films', an estimate for Kodak's "ultra-vivid color" (2026-12-30).
 - Added as starting estimates: layer interaction of slide films, film base.
 - 2383 and 2393: grey card printed at Kodak's laboratory aim density.
