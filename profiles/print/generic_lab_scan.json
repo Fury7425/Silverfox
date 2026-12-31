@@ -54,18 +54,18 @@
      "sublayers": [
       {
        "amount": 0.6,
-       "center": -0.42,
-       "width": 0.34
+       "center": -0.4133,
+       "width": 0.3346
       },
       {
        "amount": 1.0,
-       "center": 0.1,
-       "width": 0.3
+       "center": 0.0984,
+       "width": 0.2952
       },
       {
        "amount": 0.85,
-       "center": 0.62,
-       "width": 0.34
+       "center": 0.6101,
+       "width": 0.3346
       }
      ]
     },
@@ -73,18 +73,18 @@
      "sublayers": [
       {
        "amount": 0.6,
-       "center": -0.42,
-       "width": 0.34
+       "center": -0.4649,
+       "width": 0.3764
       },
       {
        "amount": 1.0,
-       "center": 0.1,
-       "width": 0.3
+       "center": 0.1107,
+       "width": 0.3321
       },
       {
        "amount": 0.85,
-       "center": 0.62,
-       "width": 0.34
+       "center": 0.6863,
+       "width": 0.3764
       }
      ]
     }
@@ -101,6 +101,7 @@
  },
  "quality": "estimated",
  "sources": {
-  "all": "designed for Silverfox: fitted to reproduce a ColorChecker shot on three natural-colour films, not to a real scanner"
+  "all": "designed for Silverfox: fitted to reproduce a ColorChecker shot on three natural-colour films, not to a real scanner",
+  "channel contrast": "fitted so that greys of nine colour negative films stay neutral, as a scanner's film setting does"
  }
 }

@@ -175,22 +175,33 @@ RATIO = np.mean([PATENT["samples"][k]["gamma_ratio"] for k in ("101", "105")], 0
 NATURAL = np.array([[0, .047, .330], [.382, 0, .149], [0, 0, 0]])      # row: layer held back; column: by which; blue, green, red. Contrast lost, as a share.
 # Fitted to the measured print of a ColorChecker shot on Vision 500T (US 5,985,529, figure 4; chart.py), with the print's grey at Kodak's laboratory aim: a*b* error 4.5, and 5.1 on patches left out of the fit. No interaction at all: 13
 VIVID = ("kodak_gold_200", "kodak_ultramax_400", "kodak_ektar_100", "fujifilm_c200", "fujifilm_xtra_400")      # [inferred] consumer films and Ektar behave like the two measured consumer films; Portra, Pro 400H and cinema films, made for natural colour, like Vision 500T
+EKTAR_VIVID = 1.3      # [estimate] Kodak E-4046: "high saturation and ultra-vivid color"; with the consumer films' strength alone Ektar came out no more saturated than Portra 400
 def interaction(F, slide):
     """Matrix of layer interaction. Slide films have nothing published: the old estimate, 0.15 at a contrast of 0.62."""
     h = np.linspace(-.4, .4, 41)+F.h0; g = np.array([np.polyfit(h, np.interp(h, F.hh, F.P[:, i]), 1)[0] for i in range(3)]); d = gains(F)
     if slide: return np.full((3, 3), round(min(.15, .15*.62/np.gradient(F.P, F.hh, axis=0).max(0).mean()), 4)), g
     if F.p["id"] not in VIVID: return NATURAL/g, g
+    vivid = EKTAR_VIVID if F.p["id"] == "kodak_ektar_100" else 1.0
     O = 1-np.diag(d)*g/(RATIO*(d@g)); share = NATURAL/np.maximum(NATURAL.sum(1, keepdims=True), 1e-9); share[2] = 0, 1, 0      # their measured strength, shared between layers as in Vision 500T. Its red layer is not held back; theirs slightly: taken as by its neighbour
-    return share*np.maximum(O, 0)[:, None]/g, g
+    return vivid*share*np.maximum(O, 0)[:, None]/g, g
 
 # ---- halation: light that passes all layers, reflects at the back of the base and comes up again
 GREY_SILVER = np.array([.39, .33, .33])/.269     # density per g/m2 of grey antihalation silver in blue, green, red light (US 5,318,885)
-AH_SILVER = .129                                 # g/m2, mean of samples 101 and 106 of US 6,696,232
+AH_SILVER = .129                                 # g/m2, mean of samples 101 and 106 of US 6,696,232 (consumer films)
+AH_SILVER_STRONG = .25                           # [estimate] g/m2 for every colour still film. Fuji's data sheets draw the same antihalation layer in consumer (Fujifilm 200,
+                                                 # Superia 400) and professional films (Pro 400H, Velvia 100F); Kodak's sheets are silent. Chosen so the halo is about a
+                                                 # third of the patent films', since reviews give the red glow to CineStill-type film only
+BACKING_SOURCE = {"kodak_verita_200d": "an anti-halation undercoat (Kodak's Verita 200D technical information), taken as rem-jet, which Kodak says it controls halation better than",
+                  "kodak_kodachrome_64": "rem-jet backing, removed in K-14; reflection assumed 1 %"}
+REMJET_SOURCE = "rem-jet reflection assumed 1 %; Kodak is replacing rem-jet with an anti-halation undercoat that it says controls halation better"
+AH_SOURCE = "with an antihalation layer under the emulsion (drawn in Fujifilm's data sheets; grey silver bleached in processing, per Kodak's patents): grey silver estimated at 0.25 g/m2, twice the samples of US 6,696,232"
+STRONG_AH = ("kodak_portra_160", "kodak_portra_400", "kodak_portra_800", "kodak_ektar_100", "fujifilm_pro_400h", "fujifilm_provia_100f", "fujifilm_velvia_100", "kodak_ektachrome_100",
+             "kodak_gold_200", "kodak_ultramax_400", "fujifilm_c200", "fujifilm_xtra_400")
 BACKSCATTER = .87                                # [inferred] share of light one colour's layers let through forwards; undeveloped film reflects about a third of the light
 YELLOW_FILTER = 1.0                              # [inferred] density of the filter layer under the blue layers in blue light
 def halation(s, backing):
     """Light from below relative to light from above for each layer, and the density the halo passes. The shape of the halo is halo_light() in reference.py.
-    backing: 'silver' (antihalation layer), 'remjet', 'none', or the density of a tinted base.
+    backing: 'silver' (antihalation layer), 'strong' (thicker antihalation layer), 'remjet', 'none', or the density of a tinted base.
 
     Of the light a layer receives, part passes it and the layers below, returns from the back of the base, and passes the same layers upwards.
     Why the glow is red: blue light stops at the yellow filter. Green light crosses the orange mask twice, because the coupler that carries the mask's magenta part
@@ -199,7 +210,7 @@ def halation(s, backing):
     F, n = s.F, s.n; q = F.S/WL; q = q/q.max(1, keepdims=True); flux = photon_flux(F.bal); t = np.linspace(0, np.pi/2, 4001)[1:-1]; out = []
     tau = np.array([-(s.count(j)*area(s.lay[j][0])).sum()*np.log(1-(ABSORB_THICK if s.thick else ABSORB)*q[j]) for j in range(n)])
     for i in range(n):
-        D = 0. if backing in ("none", "remjet") else AH_SILVER*GREY_SILVER[i] if backing == "silver" else backing
+        D = 0. if backing in ("none", "remjet") else AH_SILVER*GREY_SILVER[i] if backing == "silver" else AH_SILVER_STRONG*GREY_SILVER[i] if backing == "strong" else backing
         if n == 3 and i == 1 and not F.rev: m = np.clip(F.dmin-F.dmin[(WL >= 620) & (WL <= 700)].min(), 0, None); D += float((flux*q[1]*m).sum()/(flux*q[1]).sum())
         rho = np.trapezoid(back(t, F.p["base"]["index"], D, "remjet" if backing == "remjet" else "air")*np.sin(2*t), t); rho = rho/(1-EMULSION*rho)
         w = flux*q[i]; through = np.exp(-tau[i]-2*tau[i+1:].sum(0))*BACKSCATTER**(2*(n-1-i)+1)*(10**(-2*YELLOW_FILTER) if n == 3 and i == 0 else 1)
@@ -292,14 +303,14 @@ def colour(pid):
     M, _ = interaction(Material(pid, 0, "film"), slide); p["coupling"] = {"matrix": [[round(float(v), 4) for v in r] for r in M], "sigma_um": round(spread, 1), "spread": round(share, 3)}
     p["mtf_cycles"] = CYCLES
     for l, r in zip(p["layers"], S): l["mtf"] = [round(float(v), 4) for v in r]
-    set_halation(p, fits[0], "remjet" if p["process"] in ("ECN-2", "K-14") else "silver")
+    set_halation(p, fits[0], "remjet" if p["process"] in ("ECN-2", "K-14") else "strong" if pid in STRONG_AH else "silver")
     pgi = MEASURED["pgi_at_4.4x"].get(pid)
     grain = (m["rms_source"] if "rms" in m or "rms_visual" in m else f"Print Grain Index {pgi}, put on the rms scale with US 5,629,769 and the measured Advantix 400 of US 6,696,232" if pgi else "borrowed from Vision3 250D")
     sharp = m["mtf_source"] if pid not in DONOR else (m["mtf_source"]+"; split between layers as in "+DONOR[pid] if "mtf" in m else "borrowed from "+DONOR[pid])
     p["sources"].pop("interaction, scatter, halation, grain", None)
     write(p, fits, {"grain": grain, "sharpness": sharp, "crystals": "inferred: sizes from the published curve at 6 photons per crystal, counts from the grain, thickness from US 6,696,232",
-                    "interaction": "estimate" if slide else "strength measured on two consumer films in US 6,696,232, split between layers as in Vision 500T (US 5,985,529)" if pid in VIVID else "fitted to a measured ColorChecker print from Vision 500T, US 5,985,529",
-                    "halation": "calculated from the crystals' light absorption and the base reflection, "+("rem-jet reflection assumed 1 %" if p["process"] in ("ECN-2", "K-14") else "with grey antihalation silver as in US 6,696,232 and 5,318,885"), "dye cloud size": "starting estimate"})
+                    "interaction": "estimate" if slide else ("strength measured on two consumer films in US 6,696,232, times 1.3 as an estimate for Kodak's \"ultra-vivid color\" (E-4046), " if pid == "kodak_ektar_100" else "strength measured on two consumer films in US 6,696,232, ")+"split between layers as in Vision 500T (US 5,985,529)" if pid in VIVID else "fitted to a measured ColorChecker print from Vision 500T, US 5,985,529",
+                    "halation": "calculated from the crystals' light absorption and the base reflection, "+(BACKING_SOURCE.get(pid, REMJET_SOURCE) if p["process"] in ("ECN-2", "K-14") else AH_SOURCE if pid in STRONG_AH else "with grey antihalation silver as in US 6,696,232 and 5,318,885"), "dye cloud size": "starting estimate"})
     report(fits[0]); return fits[0]
 
 def silver_film(pid, thick, rms, dye_image=False):
